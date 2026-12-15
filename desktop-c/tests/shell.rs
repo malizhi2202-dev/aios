@@ -177,6 +177,43 @@ fn desktop_commands_accept_common_case_and_short_forms() {
 }
 
 #[test]
+fn folders_are_never_parsed_as_files_named_jia() {
+    use aios::shell::{file_request, parse_command, Command};
+    for (q,expected) in [
+        ("创建一个文件夹","新建文件夹"), ("请帮我新建个文件夹叫资料","资料"),
+        ("创建一个名为项目的文件夹","项目"), ("mkdir Work","Work"), ("新建目录 记录","记录"),
+    ] {
+        let Command::MakeDir(name)=parse_command(q.as_bytes()).unwrap() else {panic!("{q}")};
+        assert_eq!(name.as_str(),expected);
+    }
+    for q in ["pwd","执行 pwd","当前目录","查看当前工作目录","我想知道当前路径是什么？"] {
+        assert_eq!(parse_command(q.as_bytes()),Ok(Command::Pwd));
+    }
+    for q in ["mkdir ../x","不要创建文件夹","创建文件夹的命令是什么？","把创建文件夹翻译成英文","mkdir @","mkdir .."] {
+        assert!(!matches!(file_request(q),Some(Ok(_))),"{q}");
+    }
+}
+
+#[test]
+fn workspace_directory_boundaries_and_projection() {
+    use aios::shell::workspace_path::Path;
+    let root=Path::ROOT;
+    let p=root.resolve("资料/项目").unwrap();
+    assert_eq!(p.text(),"/资料/项目");
+    assert_eq!(p.resolve("..").unwrap().text(),"/资料");
+    assert_eq!(p.resolve("/").unwrap(),root);
+    assert_eq!(root.resolve("..").unwrap(),root);
+    assert_eq!(root.visible("/资料/项目/@"),Some("资料/"));
+    assert_eq!(p.visible("/资料/项目/@"),None);
+    assert_eq!(p.visible("/资料/项目/a.txt"),Some("a.txt"));
+    assert_eq!(p.visible("/资料/项目2/b"),None);
+    assert_eq!(p.visible("/other"),None);
+    assert!(root.resolve("@").is_none());
+    assert!(root.child(&"字".repeat(11)).is_none());
+    assert!(root.child(&"x".repeat(31)).unwrap().child("b").is_none());
+}
+
+#[test]
 fn file_requests_accept_only_bounded_leaf_names() {
     for line in ["ls","cat notes.txt","touch demo.txt","create 记录.txt Hello AIOS",
         "Can you help me create a file?", "Please create a file named Notes.txt",

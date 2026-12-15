@@ -58,6 +58,9 @@ pub mod web_page;
 pub mod approval_recovery;
 
 pub mod agent_harness;
+pub mod desktop_intent;
+pub mod desktop_calc;
+pub mod guest_info;
 pub mod aios_cap;
 
 pub mod display;

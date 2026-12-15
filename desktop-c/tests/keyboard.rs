@@ -177,6 +177,22 @@ fn ui_input_record_has_fixed_layout_and_zero_reserved_bytes() {
 
 #[cfg(feature = "guest-qwen")]
 #[test]
+fn typing_interrupts_generation_without_losing_the_next_submit() {
+    let mut input = InputService::new();
+    input.handle_irq(0x9c, || {}); // release from previous submit
+    assert!(!input.interrupt_generation());
+    input.handle_irq(0x1e, || {});
+    assert!(input.interrupt_generation());
+    input.handle_irq(0x1c, || {});
+    assert!(!input.take_for(0).unwrap().unwrap().pressed);
+    assert_eq!(input.take_for(0).unwrap().unwrap().unicode, Some('a'));
+    assert!(input.interrupt_generation());
+    assert_eq!(input.take_for(0).unwrap().unwrap().key, Key::Enter);
+    assert!(!input.interrupt_generation());
+}
+
+#[cfg(feature = "guest-qwen")]
+#[test]
 fn cancellation_preserves_pending_keyboard_and_pointer_order() {
     let mut input = InputService::new();
     input.handle_irq(0x1e, || {});

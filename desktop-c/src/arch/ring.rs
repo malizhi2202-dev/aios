@@ -2512,8 +2512,18 @@ fn ui_audio_syscall(state: &mut State, who: usize, ctx: Context) -> i64 {
 
 fn init_dispatch(state:&mut State,who:usize,ctx:Context)->*const Context {
     #[cfg(feature="guest-qwen")]
+    if ctx.vector==0x80 && ctx.rax==aios::guest_info::READ && who==0 {
+        let value = match ctx.rdi {
+            aios::guest_info::ABSOLUTE_MOUSE => Some(u64::from(state.absolute_mouse)),
+            aios::guest_info::SCREEN => state.display.map(|d| ((d.width() as u64)<<32) | d.height() as u64),
+            _ => super::inventory::field(ctx.rdi),
+        };
+        state.tasks[0].context.rax = value.unwrap_or(u64::MAX);
+        return &raw const state.tasks[0].context;
+    }
+    #[cfg(feature="guest-qwen")]
     if ctx.vector==0x80 && ctx.rax==74 && who==0 {
-        let stop=state.input.take_cancel();
+        let stop=state.input.interrupt_generation();
         state.tasks[0].context.rax=u64::from(stop);
         return &raw const state.tasks[0].context;
     }
@@ -2806,7 +2816,7 @@ fn init_dispatch(state:&mut State,who:usize,ctx:Context)->*const Context {
         }
         #[cfg(feature = "task-workspace-test")]
         (0x80,_,34) => {
-            let result = match state.coordinator.status(ctx.rdi) {
+            let result: i64 = match state.coordinator.status(ctx.rdi) {
                 Ok(TaskStatus::Runnable) => 0,
                 Ok(TaskStatus::Running) => 1,
                 Ok(TaskStatus::Completed) => 2,

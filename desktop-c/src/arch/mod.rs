@@ -4,6 +4,8 @@ mod x86_64;
 pub mod ring;
 #[cfg(all(target_arch = "x86_64", feature = "guest-qwen"))]
 pub mod smp;
+#[cfg(feature="guest-qwen")]
+pub mod inventory;
 #[cfg(all(target_arch = "x86_64", feature = "m33-audio-probe"))]
 mod pci_audio;
 #[cfg(feature="ata-probe")]

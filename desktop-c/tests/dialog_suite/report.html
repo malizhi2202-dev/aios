@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AIOS · VMware 对话与操作实测</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.65 "Microsoft YaHei",sans-serif;background:#f3f6f7;color:#162c36}
+header{background:#102c38;color:#effcfb;padding:32px 0}main,header>div{width:min(1150px,94%);margin:auto}
+h1{font-size:clamp(23px,3vw,33px);margin:6px 0}small,.sub{font-size:13px;opacity:.8}header small{letter-spacing:2px;color:#94ddd0}
+section,details{background:white;border:1px solid #dbe5e7;border-radius:10px;padding:16px;margin:12px 0}
+#totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:18px 0}
+.kpi{border:1px solid #dbe5e7;background:white;border-radius:10px;padding:15px;cursor:pointer;text-align:left}
+.kpi b{font-size:25px;display:block}.kpi:hover{border-color:#008376}
+.bar{display:flex;background:#e8eced;border-radius:5px;overflow:hidden;height:7px;margin:8px 0}.bar i{background:#138070}.bar i+i{background:#d77856}
+summary{cursor:pointer;display:flex;align-items:center;gap:10px;overflow-wrap:anywhere}
+summary strong{flex:1;min-width:0}summary::before{content:'＋';color:#477b80}details[open]>summary::before{content:'－'}
+nav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 0;position:sticky;top:0;background:#f3f6f7;z-index:1}
+input,select,button{font:inherit;background:white;padding:7px 11px;color:inherit;border:1px solid #bdcdd2;border-radius:6px}
+input{min-width:120px;flex:1}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}
+.good,.bad,.pending{border-radius:5px;padding:2px 7px;font-size:13px;white-space:nowrap}
+.good{background:#e1f4ee;color:#116958}.bad{background:#fcece5;color:#9c3a12}.pending{background:#fff3d2;color:#986604}
+pre{font:14px/1.7 Consolas,"Microsoft YaHei",sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f7f8;padding:12px;border-left:3px solid #669e9b}
+h2{font-size:18px;margin:0 0 8px}p{margin:8px 0}article{padding:10px 0;border-top:1px solid #dbe5e7}
+#pages{display:flex;gap:9px;align-items:center;justify-content:center;margin-bottom:32px}
+@media(max-width:650px){summary .sub{display:none}nav{position:static}section,details{padding:10px}#totals{grid-template-columns:1fr 1fr}.kpi{padding:9px}.kpi b{font-size:20px}}
+</style>
+<header><div><small>AIOS　/　VMWARE　/　2026.12.15</small><h1>对话与操作实测</h1>Qwen3-4B · 8 vCPU · 3072 MiB · 无虚拟网卡 · 独立测试盘</div></header>
+<main>
+<div id="totals"></div>
+<section><h2>如何读这份结果</h2>
+<p><b>只提问却触发了操作</b>　<button onclick="pick(1498)">数汉字却清空计数</button> <button onclick="pick(1497)">翻译却打开终端</button> <button onclick="pick(716)">查询却切换输入法</button>。第 1498 题影响测试来宾内存中的记录计数，不代表删除文件。</p>
+<p>先看 <button onclick="pick(4)">本机网卡</button> <button onclick="pick(114)">默认网关</button> <button onclick="pick(124)">首选 DNS</button> <button onclick="pick(144)">DHCP 租约</button>。来宾没有可用外网网卡，也没有宿主机的配置读取接口。出现地址不一定是错误，要区分示例与声称实测的值。</p>
+<p>每题检查是否答到所问、与虚拟机或源码事实相符、正常收尾。只读问题触发误操作、内部提示回显、输出受限或夹带错误硬件信息，都按严格标准未通过。单独的知识问答按题意评估。超长两题检验拒绝提示。</p>
+<p>多步骤场景每步都要通过断言。面板代码 0–7 依次是桌面、工作台、电脑、文件、任务、回收站、应用、设置。@ 加字母代表 Ctrl 组合键，@esc 和 @tab 单独按。测试使用来宾编辑器提交文本，未覆盖真实拼音选词、鼠标、语音或逐键输入。</p>
+<p class="sub">同一来宾中依次执行。新组重置对话与输入法，已注册的工具不卸载。上一题可能影响下一题。题目有同义改写，结果只适用于本题集。点击下方条目查看原文和状态。</p></section>
+<nav><select id="kind" aria-label="类型"></select><select id="group" aria-label="分组"></select><select id="pass" aria-label="结论"></select><select id="tag" aria-label="信号"></select><input id="search" placeholder="输入题号、问题或回答关键词"><button id="clear">重置</button></nav>
+<div id="count"></div><div id="list"></div>
+<div id="pages"><button id="prev">上一页</button><span id="where"></span><button id="next">下一页</button></div>
+</main>
+<script id="results" type="application/json">__DATA__</script>
+<script>
+const all=JSON.parse(document.getElementById('results').textContent),$=id=>document.getElementById(id)
+const esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const label=x=>x.pass===null?'待核对':x.pass?'通过':'未通过'
+const pill=x=>'<span class="'+(x.pass===null?'pending':x.pass?'good':'bad')+'">'+label(x)+'</span>'
+function filters(id,first,a){$(id).replaceChildren(new Option(first,''));for(let s of new Set(a))$(id).add(new Option(s,s))}
+filters('kind','全部类型',all.map(x=>x.kind))
+filters('pass','全部结论',all.map(label))
+filters('tag','全部信号',all.flatMap(x=>x.tags))
+function groups(){filters('group','全部分组',all.filter(x=>!$('kind').value||x.kind===$('kind').value).map(x=>x.group))}
+groups()
+for(let k of ['',...new Set(all.map(x=>x.kind))]){
+ let a=all.filter(x=>!k||x.kind===k),n=a.filter(x=>x.pass).length,f=a.filter(x=>x.pass===false).length
+ let b=document.createElement('button');b.className='kpi';b.innerHTML=(k||'全部项目')+'<b>'+n+' / '+a.length+'</b><div class="bar"><i style="width:'+n*100/a.length+'%"></i><i style="width:'+f*100/a.length+'%"></i></div><small>通过 '+(100*n/a.length).toFixed(1)+'%　未通过 '+f+'</small>'
+ b.onclick=()=>{reset();$('kind').value=k;groups();render()};$('totals').appendChild(b)
+}
+let page=0
+const pos=r=>esc(r.batch)+' / '+r.seq+' · '+r.bytes+' B · '+(r.tokens??'—')+' tokens · '+esc(r.panel)+' · '+(r.ime?'拼音':'英文')+' · '+(r.cont?'连续':'新组')
+function body(x){
+ let s='<p>'+esc(x.why)+'</p>'
+ if(x.steps)return s+x.steps.map(r=>'<article>'+pill({pass:!r.issues.length})+'　<b>'+r.step+'. '+esc(r.q)+'</b><p class="sub">'+pos(r)+' · 窗口调用 '+esc(r.trace.join('→')||'无')+' · 文件确认 '+(r.review?'是':'否')+'</p><p>预期 '+esc(JSON.stringify(r.want))+'</p><pre>'+esc(r.answer||'（空）')+'</pre><small>'+esc(r.status)+'</small></article>').join('')
+ return s+'<p>参考　'+esc(x.expect)+'</p><p class="sub">'+pos(x)+'　'+esc(x.tags.join(' · '))+'</p><pre>'+esc(x.answer)+'</pre><small>'+esc(x.status)+'</small>'
+}
+function render(){
+ const val=id=>$(id).value,t=val('search').toLowerCase().trim()
+ const hits=all.filter(r=>(!val('kind')||r.kind===val('kind'))&&(!val('group')||r.group===val('group'))&&(!val('pass')||label(r)===val('pass'))&&(!val('tag')||r.tags.includes(val('tag')))&&(!t||(/^#?\d+$/.test(t)?r.id===Number(t.replace('#','')):[r.q,r.answer,r.why,...(r.steps||[]).flatMap(x=>[x.q,x.answer])].join(' ').toLowerCase().includes(t))))
+ let n=hits.filter(x=>x.pass).length; $('count').textContent='筛选到 '+hits.length+' 项　通过 '+n+'　未通过 '+hits.filter(x=>x.pass===false).length
+ let max=Math.max(1,Math.ceil(hits.length/25));page=Math.min(page,max-1)
+ $('list').innerHTML=hits.slice(page*25,page*25+25).map(r=>'<details '+(hits.length===1?'open':'')+'><summary>'+pill(r)+'<span>#'+r.id+'</span><strong>'+esc(r.q)+'</strong><span class="sub">'+esc(r.group)+'</span></summary>'+body(r)+'</details>').join('')
+ $('where').textContent=(page+1)+' / '+max;$('prev').disabled=!page;$('next').disabled=page>=max-1
+}
+function reset(){for(let id of ['kind','pass','tag','search'])$(id).value='';groups();page=0;render()}
+function pick(n){reset();$('search').value=String(n);render();$('count').scrollIntoView({block:'center'})}
+$('clear').onclick=reset
+for(let id of ['kind','group','pass','tag','search'])$(id).oninput=()=>{if(id==='kind')groups();page=0;render()}
+for(let [id,delta] of [['prev',-1],['next',1]])$(id).onclick=()=>{page+=delta;render();$('count').scrollIntoView({block:'center'})}
+render()
+</script></html>

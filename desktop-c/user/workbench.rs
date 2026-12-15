@@ -122,10 +122,14 @@ mod sessions;
 mod dialog;
 mod local_files;
 #[cfg(guest_qwen)] #[path = "../src/agent_harness.rs"] mod agent_harness;
+#[cfg(guest_qwen)] #[path = "../src/desktop_intent.rs"] mod desktop_intent;
+#[cfg(guest_qwen)] #[path = "../src/desktop_calc.rs"] mod desktop_calc;
+#[cfg(guest_qwen)] #[path = "../src/guest_info.rs"] mod guest_info;
 #[cfg(guest_qwen)] #[path = "../src/aios_cap.rs"] mod aios_cap;
 #[cfg(guest_qwen)] mod model_ui;
 
 struct Client {
+    cwd:shell::workspace_path::Path,
     review:Option<local_files::Review>, help:bool,
     dialog:dialog::Dialog,
     big_model:bool, pending_model:bool, pending_from_terminal:bool, cancelled:bool,
@@ -145,7 +149,7 @@ struct Client {
     pointer: (i32,i32), down: bool, drag: bool, visible: bool,
     origin: (i32,i32), maximized: bool, minimized: bool,
     mode: Mode,
-    status: [u8; 128],
+    status: [u8; 320],
     status_len: usize,
     result: [u8; MAX_RESULT],
     result_len: usize,
@@ -165,6 +169,7 @@ impl Client {
     const fn new() -> Self {
         Self {
             sessions: sessions::Sessions::new(),
+            cwd:shell::workspace_path::Path::ROOT,
             review:None, help:false,
             dialog:dialog::Dialog::new(),big_model:false,pending_model:false,pending_from_terminal:false,cancelled:false,panel: Panel::Desktop,
             split_panel: None,
@@ -180,7 +185,7 @@ impl Client {
             inset:0, height:800, pointer:(640,400), down:false, drag:false, visible:false,
             origin:(480,180), maximized:false, minimized:true,
             mode: Mode::Graphic,
-            status: [0; 128],
+            status: [0; 320],
             status_len: 0,
             result: [0; MAX_RESULT],
             result_len: 0,
@@ -699,7 +704,10 @@ fn show_task(handle: u64) {
 fn run_shell_command(command: Command<'_>) {
     match command {
         Command::Help => {client().help=true;client().set_status("");}
-        Command::Create{name,content}=>local_files::review(name.as_str(),content),
+        Command::Create{name,content}=>local_files::review(name.as_str(),content,false),
+        Command::MakeDir(name)=>local_files::review(name.as_str(),"",true),
+        Command::Pwd=>local_files::pwd(),
+        Command::ChangeDir(name)=>local_files::cd(name.as_str()),
         Command::Cat(name)=>local_files::show(name.as_str()),
         Command::FilesList=>local_files::names(),
         Command::Clear => {
@@ -716,7 +724,7 @@ fn run_shell_command(command: Command<'_>) {
             }
             client().set_status(if output.len==0{"暂无历史，按上下键浏览命令"}else{output.as_str()});
         }
-        Command::ShowGui => { client().mode = Mode::Graphic; client().minimized=true; },
+        Command::ShowGui => { client().mode = Mode::Graphic; client().minimized=true; client().set_status("已返回图形界面"); },
         Command::AppsList => {
             let list = ptr::addr_of_mut!(PACKAGE_LIST) as u64;
             let result = syscall(PACKAGE_ENUMERATE, list, 128, 0, 0, 0);
@@ -825,12 +833,20 @@ fn apply_edit_event(event: InputEvent) {
                 Ok(line) => {
                     let text=line.as_str().trim();
                     if let Some(plan)=shell::file_request(text) {
+                        state.active_editor().clear();
+                        state.sessions.home();
+                        state.jump_panel=None;
+                        state.reply_scroll=0;
                         match plan {
-                            Ok(Command::Create{name,content})=>{
-                                state.active_editor().clear();
-                                local_files::review(name.as_str(),content);
-                            }
-                            _=> state.set_status("试试 create note.txt 或 创建文件，文件名不含路径"),
+                            Ok(cmd)=>run_shell_command(cmd),
+                            Err(_)=>client().set_status("名称无效，限 31 字节且不能含路径"),
+                        }
+                        let c=client();
+                        if c.review.is_none(){
+                            c.open_panel(Panel::Chat);
+                            c.dialog.begin(text);
+                            let answer=core::str::from_utf8(&c.status[..c.status_len]).unwrap_or("");
+                            c.dialog.answer(answer);
                         }
                     } else if text.is_empty() || ["echo:","approve:","回显：","审批："].iter().any(|p|text.starts_with(p)) {
                         submit_request(text.as_bytes());
@@ -964,7 +980,7 @@ impl Client {
                 refresh_tasks();
                 return;
             }
-            Panel::Files if self.handle()==0 => local_files::list(&mut data),
+            Panel::Files if self.handle()==0 => local_files::list(self.cwd,&mut data),
             Panel::Files => syscall(73, self.handle(), addr, data.len() as u64, 0, 0),
             Panel::Apps => syscall(PACKAGE_ENUMERATE, addr, 128, 0, 0, 0),
         };

@@ -511,12 +511,24 @@ impl InputService {
     /// Poll cancellation without eating typing or changing queued pointer edges.
     #[cfg(feature="guest-qwen")]
     pub fn take_cancel(&mut self) -> bool {
+        self.poll_stop(false)
+    }
+
+    #[cfg(feature="guest-qwen")]
+    pub fn interrupt_generation(&mut self) -> bool {
+        self.poll_stop(true)
+    }
+
+    #[cfg(feature="guest-qwen")]
+    fn poll_stop(&mut self, typing: bool) -> bool {
         let mut stop = false;
         for _ in 0..self.events.len() {
             if let Some(event) = self.events.pop() {
                 if matches!(event.key, Key::Escape) {
                     stop |= event.pressed;
                 } else {
+                    // Yield to the editor without consuming the next question.
+                    stop |= typing && event.pressed && matches!(event.key, Key::Ascii(_) | Key::Enter);
                     self.events.push(event);
                 }
             }

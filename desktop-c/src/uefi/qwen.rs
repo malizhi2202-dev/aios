@@ -50,15 +50,36 @@ type Locate = unsafe extern "efiapi" fn(
 type Allocate = unsafe extern "efiapi" fn(u32, u32, usize, *mut u64) -> usize;
 type Release = unsafe extern "efiapi" fn(u64, usize) -> usize;
 pub struct Region {
+    pub disks: u64,
+    pub boot_bytes: u64,
+    pub data_bytes: u64,
+    pub secure_boot: Option<bool>,
     pub groups: [u64; COUNT],
     pub scratch: u64,
 }
 pub const PAGES: usize = LEN.div_ceil(HUGE);
 pub const SCRATCH_PAGES: usize = 13;
+pub const MODEL_BYTES: u64 = EXTENT as u64;
 static mut REGION: Option<Region> = None;
 pub fn region() -> Option<&'static Region> {
     // Written only before firmware handoff. Immutable afterwards.
     unsafe { (*ptr::addr_of!(REGION)).as_ref() }
+}
+
+// Read the standard SecureBoot byte while the firmware runtime table is live.
+// Missing variable or unsupported firmware means unknown, never "disabled".
+unsafe fn secure_boot(table: &SystemTable) -> Option<bool> {
+    type GetVariable = unsafe extern "efiapi" fn(*const u16, *const Guid, *mut u32, *mut usize, *mut u8) -> Status;
+    #[repr(C)]
+    struct RuntimePrefix { header: Header, time_and_virtual_services: [usize; 6], get_variable: Option<GetVariable> }
+    const GLOBAL: Guid = Guid(0x8be4df61,0x93ca,0x11d2,[0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c]);
+    let runtime = unsafe { (table.runtime_services as *const RuntimePrefix).as_ref()? };
+    if (runtime.header.size as usize) < core::mem::size_of::<RuntimePrefix>() { return None; }
+    let name = b"SecureBoot\0".map(u16::from);
+    let mut n = 1;
+    let mut value = 0;
+    let status = unsafe { (runtime.get_variable?)(name.as_ptr(), &GLOBAL, ptr::null_mut(), &mut n, &mut value) };
+    (status == 0 && n == 1 && value <= 1).then_some(value == 1)
 }
 unsafe fn load(table: *const SystemTable) -> Result<Region, &'static str> {
     // SAFETY: UEFI has supplied a live boot-services table. All protocol
@@ -81,6 +102,9 @@ unsafe fn load(table: *const SystemTable) -> Result<Region, &'static str> {
             return Err("block-enumeration");
         }
         let mut device: *mut BlockIo = ptr::null_mut();
+        let mut disks = 0;
+        let mut data_bytes = 0;
+        let mut boot_bytes = 0;
         for &h in core::slice::from_raw_parts(handles, count) {
             let Ok(io) = protocol::<BlockIo>(bs.handle_protocol, h, &BLOCK) else {
                 continue;
@@ -89,6 +113,16 @@ unsafe fn load(table: *const SystemTable) -> Result<Region, &'static str> {
                 continue;
             }
             let m = &*(*io).media;
+            if m.present != 0 && m.partition == 0 && m.removable == 0 && m.size != 0 {
+                disks += 1;
+                let size = m.last.saturating_add(1).saturating_mul(u64::from(m.size));
+                // Only identify roles for the known three-volume AIOS layout.
+                match size {
+                    4_194_304 => data_bytes = size,
+                    6_291_456 => boot_bytes = size,
+                    _ => {}
+                }
+            }
             if m.present != 0
                 && m.partition == 0
                 && m.size == 512
@@ -126,7 +160,12 @@ unsafe fn load(table: *const SystemTable) -> Result<Region, &'static str> {
             }
             Ok(p)
         };
+        if disks != 3 || data_bytes == 0 || boot_bytes == 0 {
+            data_bytes = 0;
+            boot_bytes = 0;
+        }
         let mut region = Region {
+            disks, boot_bytes, data_bytes, secure_boot: secure_boot(&*table),
             groups: [0; COUNT],
             scratch: reserve(SCRATCH_PAGES * HUGE)?,
         };

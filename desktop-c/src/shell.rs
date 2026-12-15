@@ -4,6 +4,9 @@
 //! command or grants a caller authority; dispatch belongs to the workbench
 //! supervisor boundary.
 
+#[path = "workspace_path.rs"]
+pub mod workspace_path;
+
 pub const MAX_LINE_BYTES: usize = 256;
 pub const MAX_HISTORY: usize = 16;
 pub const MAX_ARGUMENT_BYTES: usize = 96;
@@ -295,6 +298,9 @@ pub enum Command<'a> {
     History,
     ShowGui,
     FilesList,
+    Pwd,
+    ChangeDir(Argument),
+    MakeDir(Argument),
     Cat(Argument),
     Create { name:Argument, content:&'a str },
     AppsList,
@@ -526,14 +532,83 @@ fn eat<'a>(s:&'a str, prefix:&str)->Option<&'a str>{
         .then_some(b.trim_start())
 }
 
+fn argument(s: &str) -> Result<Argument, ParseError> {
+    if s.is_empty() { return Err(ParseError::MissingArgument); }
+    if s.len() > MAX_ARGUMENT_BYTES { return Err(ParseError::ArgumentTooLong); }
+    let mut arg = Argument::empty();
+    arg.bytes[..s.len()].copy_from_slice(s.as_bytes());
+    arg.len = s.len() as u8;
+    Ok(arg)
+}
+
+fn directory_request(line: &str) -> Option<Result<Command<'_>, ParseError>> {
+    let text = line.trim_end_matches(['。','！','!']).trim_end();
+    let cmd = ["麻烦帮我","请帮我","你能不能帮我","你能帮我","能不能帮我","可以帮我","帮我","请","麻烦","我想要","我想","please"]
+        .iter().find_map(|p| eat(text,p)).unwrap_or(text);
+    let cmd = ["执行一下","运行一下","执行命令","执行","运行"].iter()
+        .find_map(|p| eat(cmd,p)).unwrap_or(cmd).trim_start_matches(['：',':']).trim();
+    let query = cmd.trim_end_matches(['？','?']).trim();
+    let q = ["告诉我","显示一下","查看一下","查看","看看","看到","知道","查询","显示","看下","看","列出"]
+        .iter().find_map(|p| eat(query,p)).unwrap_or(query);
+    if q.eq_ignore_ascii_case("pwd") || ["当前目录","当前路径","当前工作目录","所在目录","工作目录","现在的目录","我在哪个目录","我现在在哪个目录"]
+        .iter().any(|k| q.strip_prefix(k).is_some_and(|r| matches!(r.trim(),""|"是什么"|"在哪"|"在哪里"|"是多少"|"的路径"|"是什么路径"|"路径"))) {
+        return Some(Ok(Command::Pwd));
+    }
+    if q.eq_ignore_ascii_case("ls") || q.eq_ignore_ascii_case("dir") ||
+       matches!(q,"当前目录的文件"|"当前目录下的文件"|"当前目录下有什么"|"当前目录有哪些文件"|"当前目录下有哪些文件"|"目录内容"|"当前目录内容"|"所有文件"|"目录里的文件"|"文件夹内容") {
+        return Some(Ok(Command::FilesList));
+    }
+    if let Some(name) = ["cat","读取文件","查看文件内容"].iter().find_map(|p| eat(cmd,p)) {
+        if name.is_empty() && !cmd.eq_ignore_ascii_case("cat") { return None; }
+        return Some(check_name(name).and_then(|_|argument(name)).map(Command::Cat))
+    }
+    let cd = ["cd","进入文件夹","打开文件夹","切换到目录","进入目录","切换目录","打开目录"]
+        .iter().find_map(|p| eat(cmd,p));
+    let dest = match cmd {
+        "返回上级目录"|"上一级目录"|"回到上一级"|"返回上一级"|"上级目录" => Some(".."),
+        "回到根目录"|"返回根目录"|"进入根目录"|"cd" => Some("/"),
+        _ => cd,
+    };
+    if let Some(path)=dest {
+        if path.is_empty() && !cmd.eq_ignore_ascii_case("cd") { return None; }
+        return Some(argument(if path.is_empty(){"/"}else{path}).map(Command::ChangeDir));
+    }
+    if let Some(name) = eat(cmd,"mkdir") {
+        return Some(check_name(name).and_then(|_|argument(name)).map(Command::MakeDir));
+    }
+    let rest = ["创建","新建","建立","建"].iter().find_map(|p|eat(cmd,p))?;
+    let spec = ["一个","个"].iter().find_map(|p|eat(rest,p)).unwrap_or(rest);
+    let name = if let Some(suffix) = ["文件夹","目录"].iter().find_map(|p|eat(spec,p)) {
+        if ["的","怎么","如何","会不会","需要","用什么","吗？"].iter().any(|k|suffix.starts_with(k)){
+            return None;
+        }
+        ["名为","名字叫","名称为","命名为","叫做","叫","为","：",":"].iter().find_map(|p|eat(suffix,p))
+            .unwrap_or(if suffix.is_empty(){"新建文件夹"}else{suffix})
+    } else {
+        let named = spec.strip_suffix("文件夹").or_else(||spec.strip_suffix("目录"))?.trim_end_matches('的').trim();
+        ["名为","叫做","叫"].iter().find_map(|p|eat(named,p)).unwrap_or(named)
+    };
+    let name = name.trim_matches(['“','”','"','「','」']).trim();
+    Some(check_name(name).and_then(|_|argument(name)).map(Command::MakeDir))
+}
+
 /// Only user text is parsed. Returned plans are inert until the UI confirms.
 pub fn file_request(line:&str)->Option<Result<Command<'_>,ParseError>> {
     let line=line.trim();
+    if let Some(result) = directory_request(line) { return Some(result); }
+    if line.contains("文件夹") && !line.is_ascii() && !line.starts_with("create ") && !line.starts_with("touch ") { return None; }
     let english=["can you please help me","could you help me","can you help me","can you please",
         "could you please","can you","could you","please help me","help me","please"]
         .iter().find_map(|p|eat(line,p)).unwrap_or(line);
     let zh=["你能不能帮我","你能帮我","可以帮我","请帮我","帮我","请"]
         .iter().find_map(|p|eat(line,p)).unwrap_or(line);
+    // An explanation request cannot name a file for the confirmation dialog.
+    if ["创建文件","新建文件","创建一个文件","新建一个文件"].iter()
+        .filter_map(|p| zh.strip_prefix(p))
+        .any(|s| ["的命令","的指令","的语法","的格式","怎么","如何","会不会","需要什么","用什么"]
+            .iter().any(|v| s.trim_start().starts_with(*v))) {
+        return None;
+    }
     let plan=if let Some(s)=["创建一个文件","新建一个文件","创建文件","新建文件"].iter().find_map(|p|eat(zh,p)){
         s.trim_end_matches(['。','？','?']).trim_end_matches('吗')
     } else if let Some(s)=["create a new text file","create a text file","create a new file",

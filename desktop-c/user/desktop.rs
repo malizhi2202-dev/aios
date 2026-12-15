@@ -271,14 +271,12 @@ impl Frame {
             self.rect(sx + 20, 114, sw2 - 40, 1, 0, RULE);
             match sp {
                 Panel::Computer => {
-                    let cpus: u64;
-                    unsafe { core::arch::asm!("int 0x80", inout("rax") 75u64 => cpus, in("rdi") 0u64, options(nostack)); }
-                    let mut l1 = TextBuffer::new();
-                    let _ = write!(l1, "CPU: {} 核 SMP (AVX2+FMA)", cpus.max(1));
-                    self.text(sx + 20, 136, 0, INK, l1.as_str());
-                    self.text(sx + 20, 168, 0, INK, "内存: 3072 MB (剩余 ~520 MB)");
-                    self.text(sx + 20, 200, 0, INK, "存储: ESP 6M / 模型 2.5G / 数据 4M");
-                    self.text(sx + 20, 232, 0, TEAL, "网络: 离线裸机安全沙箱");
+                    #[cfg(guest_qwen)]
+                    for (i,row) in model_ui::computer_lines().iter().enumerate() {
+                        self.text(sx + 20, 136+i as i32*32, 0, INK, row.as_str());
+                    }
+                    #[cfg(not(guest_qwen))]
+                    self.text(sx + 20, 136, 0, INK, "AIOS");
                 }
                 Panel::TaskManager => {
                     let mut l1 = TextBuffer::new();
@@ -388,19 +386,11 @@ impl Frame {
         self.rect(a, 114, b - a, 1, 0, RULE);
 
         if s.panel == Panel::Computer {
-            let cpus: u64;
-            unsafe {
-                core::arch::asm!("int 0x80", inout("rax") 75u64 => cpus, in("rdi") 0u64, options(nostack));
-            }
-            let mut cpu_line = TextBuffer::new();
-            let _ = write!(cpu_line, "处理器：{} 核裸机 SMP（AVX2 + FMA / AVX-512 VNNI 自动分级）", cpus.max(1));
-            for (i, line) in [
-                cpu_line.as_str(),
-                "内存：3072 MB 物理内存（模型+内核 ~2550 MB · 剩余可用 ~520 MB）",
-                "本地模型：Qwen3-4B Q4_K_M（2.50 GB，启动 SHA-256 校验通过）",
-                "存储卷：ESP 启动盘 (6 MB) · 模型只读盘 (2.5 GB) · 持久化盘 (4 MB)",
-                "内核特性：零 XSAVE SMP 快路径 · AR5 事务审批 · 11 种混合精度内核",
-            ].iter().enumerate() {
+            #[cfg(not(guest_qwen))]
+            self.text(a+48,155,1,INK,"AIOS");
+            #[cfg(guest_qwen)]
+            for (i,row) in model_ui::computer_lines().iter().enumerate() {
+                let line=row.as_str();
                 let y = 142 + i as i32 * 56;
                 self.rect(a, y, b - a, 46, 12, SOFT);
                 self.icon(a + 16, y + 14, TEAL, "▣");
@@ -486,11 +476,11 @@ impl Frame {
             if let Some(t) = selected.filter(|_| files) {
                 let _ = write!(subtitle, "任务 {}   /   工作区 {}     ·     只读", t.handle, t.workspace);
             } else {
-                let _ = subtitle.write_str(if files {
-                    "本地工作区    ·    在底部输入框说“创建文件”可新建"
+                if files {
+                    let _=write!(subtitle,"本地工作区 {}   ·   mkdir 新建目录，cd 进入，pwd 查看路径",s.cwd.text());
                 } else {
-                    "已安装应用包（已自动动态注册为 Harness 可调用工具）"
-                });
+                    let _=subtitle.write_str("已安装应用包（已自动动态注册为 Harness 可调用工具）");
+                }
             }
             self.text(a, 136, 0, MUTED, subtitle.as_str());
             for (i, row) in s.rows.iter().enumerate().filter(|(_, r)| r.len > 0) {
@@ -616,10 +606,10 @@ impl Frame {
         self.rect(x + 22, y + 60, w - 44, 1, 0, 0x304257);
         if active && s.help {
             for (i,(cmd,meaning)) in [
-                ("tasks","查看任务编号"),("ls","本地文件"),("create a.txt Hello","创建并确认"),
+                ("tasks","查看任务编号"),("ls / pwd / cd","列表 / 路径 / 切换目录"),("create a.txt Hello","创建并确认"),
                 ("cat a.txt","读取文件"),("task run echo:hello","提交任务"),("task run approve:hi","发起审批"),("task show 2","按编号查看"),
                 ("task approve 2","批准待审任务"),("task cancel 2","取消待审任务"),
-                ("task export 2 a.txt","导出结果"),("apps","查看应用")
+                ("task export 2 a.txt","导出结果"),("apps","查看应用"),("mkdir demo","创建文件夹")
             ].iter().enumerate(){
                 let yy=y+64+i as i32*19;
                 self.text(x+22,yy,4,LIGHT,cmd);
@@ -722,9 +712,9 @@ pub(super) fn draw_screen() {
         let x=640-s.inset/2;
         f.rect(x-218,246,436,266,19,0x17394f);
         f.rect(x-216,244,432,262,18,WHITE);
-        f.text(x-180,268,2,INK,"创建文件");
+        f.text(x-180,268,2,INK,if file.directory{"创建文件夹"}else{"创建文件"});
         f.text(x-180,311,1,TEAL,file.path.as_str());
-        f.text(x-180,352,1,INK,if file.content.len==0{"空文件"}else{head(file.content.as_str(),22)});
+        f.text(x-180,352,1,INK,if file.directory{"空文件夹"}else if file.content.len==0{"空文件"}else{head(file.content.as_str(),22)});
         f.text(x-180,398,0,MUTED,"保存到本地工作区，不覆盖同名文件");
         f.rect(x-180,438,180,44,11,SOFT);
         f.rect(x+22,438,158,44,11,TEAL);
@@ -868,6 +858,22 @@ impl Client {
     pub(super) fn content(&self) -> (i32, i32) {
         (if self.inset == 0 { 241 } else { 56 }, 774 - self.inset)
     }
+    pub(super) fn close_panel(&mut self, panel:Panel) {
+        self.open_apps &= !panel.bit();
+        if self.split_panel==Some(panel) { self.split_panel=None; }
+        if self.panel==panel {
+            self.app_maximized=false;
+            if let Some(other)=self.split_panel.take(){self.open_panel(other);}
+            else {self.panel=Panel::Desktop;}
+        }
+    }
+    pub(super) fn toggle_split(&mut self) {
+        if self.split_panel.take().is_none() {
+            self.app_maximized=false;
+            self.split_panel=Some(self.panel);
+            self.open_panel(if self.panel==Panel::Chat {Panel::Computer}else{Panel::Chat});
+        }
+    }
     pub(super) fn reset_chat(&mut self, example: &str) {
         if self.voice_handle != 0 {
             return;
@@ -948,15 +954,7 @@ pub(super) fn main_click(x: i32, y: i32) {
     // Title Bar Controls: Split `分`, Minimize `─`, Maximize/Restore `□`/`▢`, Close `X`
     if (66..108).contains(&y) {
         if (b - 158..b - 120).contains(&x) {
-            if s.split_panel.is_some() {
-                s.split_panel = None;
-            } else {
-                s.app_maximized = false;
-                let cur = s.panel;
-                s.split_panel = Some(cur);
-                let next = if cur == Panel::Chat { Panel::Computer } else { Panel::Chat };
-                s.open_panel(next);
-            }
+            s.toggle_split();
             return;
         }
         if (b - 118..b - 80).contains(&x) {
@@ -968,13 +966,7 @@ pub(super) fn main_click(x: i32, y: i32) {
             return;
         }
         if (b - 38..b).contains(&x) {
-            s.open_apps &= !s.panel.bit();
-            s.app_maximized = false;
-            if let Some(sp) = s.split_panel.take() {
-                s.panel = sp;
-            } else {
-                s.panel = Panel::Desktop;
-            }
+            s.close_panel(s.panel);
             return;
         }
     }

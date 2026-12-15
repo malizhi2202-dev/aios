@@ -3,6 +3,48 @@ use aios::agent_harness::{
 };
 use std::time::Instant;
 
+#[test]
+fn loop_guard_distinguishes_repetition_from_a_normal_list() {
+    use aios::agent_harness::repeating_tail;
+    let phrase = "我来回答你的问题。";
+    assert!(repeating_tail(&format!("好的，{}", phrase.repeat(3))));
+    assert!(!repeating_tail(&phrase.repeat(2)));
+    assert!(!repeating_tail("第一步，创建文件。第二步，编辑文件。第三步，保存文件。"));
+    assert!(!repeating_tail(&"-".repeat(80)));
+}
+
+#[test]
+fn interactive_turns_never_retry_or_cache_partial_answers() {
+    use aios::agent_harness::InferenceEnd;
+    let mut h = AgentHarness::<4, 2>::interactive();
+    let mut out = TextBuf::new();
+    for (end, verdict) in [
+        (InferenceEnd::Cancelled, CompletionVerdict::Cancelled),
+        (InferenceEnd::Limit, CompletionVerdict::MaxSteps),
+    ] {
+        let mut once = Some(end);
+        let r = h.run_engine_turn("问题一", &mut out, |_, dst| {
+            dst.set("未完成");
+            once.take().unwrap()
+        });
+        assert_eq!(r.steps, 1);
+        assert_eq!(r.verdict, verdict);
+        assert_eq!(h.memory.stats().entries, 0);
+    }
+    let prefix = "相似问题".repeat(9);
+    for suffix in ["1.2", "12", "13"] {
+        let q = format!("{prefix}{suffix}");
+        let r = h.run_engine_turn(&q, &mut out, |prompt, dst| {
+            assert_eq!(prompt, q);
+            dst.set(suffix);
+            InferenceEnd::Eos
+        });
+        assert_eq!(r.cache_tier, CacheTier::Miss);
+        assert_eq!(r.steps, 1);
+        assert_eq!(out.as_str(), suffix);
+    }
+}
+
 fn tool_tasks(_args: &str, out: &mut TextBuf<512>) -> ToolOutcome {
     out.set("当前共 2 个任务：#1 echo(完成)、#2 approve(待审批)");
     ToolOutcome::Completed

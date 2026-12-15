@@ -102,6 +102,20 @@ pub struct Handoff {
 }
 
 impl Map {
+    /// Firmware-described RAM, including loader, boot services and ACPI pages.
+    /// Do not count reserved holes or MMIO as memory, or claim this is free RAM.
+    #[cfg(feature="guest-qwen")]
+    pub fn ram_bytes(&self) -> u64 {
+        (0..self.used).step_by(self.stride).map(|offset| unsafe {
+            // Same validated descriptor layout as conventional() below.
+            let p = self.bytes.add(offset);
+            match ptr::read_unaligned(p.cast::<u32>()) {
+                1..=7 | 9 | 10 => ptr::read_unaligned(p.add(24).cast::<u64>()).saturating_mul(4096),
+                _ => 0,
+            }
+        }).fold(0, u64::saturating_add)
+    }
+
     pub fn conventional(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
         (0..self.used).step_by(self.stride).filter_map(|offset| {
             // SAFETY: handoff validated the used size, stride and descriptor prefix.

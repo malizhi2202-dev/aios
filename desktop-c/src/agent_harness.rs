@@ -281,7 +281,7 @@ struct MemorySlot {
     exact_hash: u64,
     simhash: u64,
     embed: [i8; 64],
-    norm_key: TextBuf<96>,
+    norm_key: TextBuf<128>,
     value: TextBuf<512>,
 }
 
@@ -302,6 +302,7 @@ impl MemorySlot {
 }
 
 pub struct MemoryCache<const CAP: usize> {
+    exact_only: bool,
     slots: [MemorySlot; CAP],
     clock: u64,
     state_epoch: u32,
@@ -311,6 +312,7 @@ pub struct MemoryCache<const CAP: usize> {
 impl<const CAP: usize> MemoryCache<CAP> {
     pub const fn new() -> Self {
         Self {
+            exact_only: false,
             slots: [MemorySlot::EMPTY; CAP],
             clock: 0,
             state_epoch: 1,
@@ -356,8 +358,12 @@ impl<const CAP: usize> MemoryCache<CAP> {
         out: &mut TextBuf<512>,
     ) -> CacheTier {
         self.stats.lookups += 1;
-        let mut norm = TextBuf::<96>::new();
-        normalize_into(prompt, &mut norm);
+        let mut norm = TextBuf::<128>::new();
+        if self.exact_only {
+            norm.set(prompt);
+        } else {
+            normalize_into(prompt, &mut norm);
+        }
         if norm.is_empty() {
             self.stats.misses += 1;
             return CacheTier::Miss;
@@ -381,6 +387,11 @@ impl<const CAP: usize> MemoryCache<CAP> {
                 out.set(slot.value.as_str());
                 return CacheTier::L1Exact;
             }
+        }
+
+        if self.exact_only {
+            self.stats.misses += 1;
+            return CacheTier::Miss;
         }
 
         // L2: hybrid Neural Cosine (>= 76%) + SimHash/Bigram Jaccard (>= 45%).
@@ -442,8 +453,12 @@ impl<const CAP: usize> MemoryCache<CAP> {
         if value.trim().is_empty() {
             return;
         }
-        let mut norm = TextBuf::<96>::new();
-        normalize_into(prompt, &mut norm);
+        let mut norm = TextBuf::<128>::new();
+        if self.exact_only {
+            norm.set(prompt);
+        } else {
+            normalize_into(prompt, &mut norm);
+        }
         if norm.is_empty() {
             return;
         }
@@ -1097,12 +1112,35 @@ pub fn judge_semantic_completion(goal: &str, response: &str, has_tool_call: bool
     CompletionVerdict::Done
 }
 
+pub enum InferenceEnd {
+    Eos,
+    StreamedOnly,
+    Limit,
+    Cancelled,
+    Unknown,
+}
+
+/// Stop a looping decoder after three identical, substantial UTF-8 spans.
+pub fn repeating_tail(text: &str) -> bool {
+    let n = text.len();
+    (18..=(n / 3).min(192)).any(|width| {
+        let start = n - 3 * width;
+        if !text.is_char_boundary(start) || !text.is_char_boundary(n - width) {
+            return false;
+        }
+        let tail = &text[n - width..];
+        tail.chars().any(char::is_alphanumeric)
+            && text.as_bytes()[start..n - width] == text.as_bytes()[start + width..]
+    })
+}
+
 pub struct AgentHarness<const MEM_CAP: usize, const MAX_TOOLS: usize> {
     pub memory: MemoryCache<MEM_CAP>,
     pub tools: ToolRegistry<MAX_TOOLS>,
     pub max_steps: u8,
-    pub last_infer_eos: bool,
     embedder: Option<EmbedFn>,
+    // In the desktop, only the UI command parser can authorize a tool.
+    text_tools: bool,
 }
 
 impl<const MEM_CAP: usize, const MAX_TOOLS: usize> AgentHarness<MEM_CAP, MAX_TOOLS> {
@@ -1111,14 +1149,28 @@ impl<const MEM_CAP: usize, const MAX_TOOLS: usize> AgentHarness<MEM_CAP, MAX_TOO
             memory: MemoryCache::new(),
             tools: ToolRegistry::new(),
             max_steps: 4,
-            last_infer_eos: false,
             embedder: None,
+            text_tools: true,
         }
     }
 
-    /// Record exact engine EOS signal (`<|im_end|>`) so Harness never guesses completion.
-    pub fn set_last_infer_eos(&mut self, eos: bool) {
-        self.last_infer_eos = eos;
+    /// A single number or punctuation mark can change an interactive question.
+    pub const fn interactive() -> Self {
+        let mut h = Self::new();
+        h.memory.exact_only = true;
+        h.text_tools = false;
+        h
+    }
+
+    /// Execute an already authorized action. Neither look up nor cache replies:
+    /// even identical requests must read current state and repeat side effects.
+    pub fn execute_selected(&mut self, name: &str, args: &str, out: &mut TextBuf<512>) -> ToolOutcome {
+        out.clear();
+        let Some(idx) = self.tools.entries.iter().position(|e| e.active && e.enabled && e.name.as_str()==name) else {
+            out.set("所需工具不可用，未执行。");
+            return ToolOutcome::Failed;
+        };
+        self.invoke_tool(idx, args, out, &mut TurnReport::empty(), &mut false)
     }
 
     /// Attach a neural embedding function (e.g. Qwen3-4B 2560->64-dim table lookup) and
@@ -1141,6 +1193,17 @@ impl<const MEM_CAP: usize, const MAX_TOOLS: usize> AgentHarness<MEM_CAP, MAX_TOO
         user_prompt: &str,
         out: &mut TextBuf<512>,
         mut infer: impl FnMut(&str, &mut TextBuf<512>) -> bool,
+    ) -> TurnReport {
+        self.run_engine_turn(user_prompt, out, |q, dst| {
+            if infer(q, dst) { InferenceEnd::Unknown } else { InferenceEnd::Cancelled }
+        })
+    }
+
+    pub fn run_engine_turn(
+        &mut self,
+        user_prompt: &str,
+        out: &mut TextBuf<512>,
+        mut infer: impl FnMut(&str, &mut TextBuf<512>) -> InferenceEnd,
     ) -> TurnReport {
         out.clear();
         let trimmed = user_prompt.trim();
@@ -1184,7 +1247,7 @@ impl<const MEM_CAP: usize, const MAX_TOOLS: usize> AgentHarness<MEM_CAP, MAX_TOO
             report.steps = step;
 
             // 1a. Check explicit `[TOOL:...]` or strong hybrid semantic tool intent directly.
-            let direct_tool = self
+            let direct_tool = if !self.text_tools { None } else { self
                 .tools
                 .parse_explicit_call(current_input.as_str())
                 .map(|(idx, args)| (idx, args, true))
@@ -1196,7 +1259,7 @@ impl<const MEM_CAP: usize, const MAX_TOOLS: usize> AgentHarness<MEM_CAP, MAX_TOO
                     } else {
                         None
                     }
-                });
+                }) };
 
             if let Some((idx, args, _explicit)) = direct_tool {
                 let mut tool_out = TextBuf::<512>::new();
@@ -1230,9 +1293,23 @@ impl<const MEM_CAP: usize, const MAX_TOOLS: usize> AgentHarness<MEM_CAP, MAX_TOO
             }
 
             // 1b. Invoke bare-metal inference engine.
-            self.last_infer_eos = false;
             let mut model_out = TextBuf::<512>::new();
-            if !infer(current_input.as_str(), &mut model_out) {
+            let end = infer(current_input.as_str(), &mut model_out);
+            if matches!(end, InferenceEnd::StreamedOnly) {
+                // Full text is already displayed. Never cache a clipped prefix.
+                report.verdict = CompletionVerdict::Done;
+                report.hit_rate_pct = self.memory.stats().hit_rate_pct();
+                return report;
+            }
+            // Rolling continuation belongs to the engine. Never retry, dispatch
+            // a partial tool call or cache an answer after exhausting its budget.
+            if matches!(end, InferenceEnd::Limit) || (matches!(end, InferenceEnd::Eos) && model_out.is_empty()) {
+                out.set(model_out.as_str());
+                report.verdict = CompletionVerdict::MaxSteps;
+                report.hit_rate_pct = self.memory.stats().hit_rate_pct();
+                return report;
+            }
+            if matches!(end, InferenceEnd::Cancelled) {
                 if !accumulated.is_empty() {
                     out.set(accumulated.as_str());
                 }
@@ -1242,7 +1319,7 @@ impl<const MEM_CAP: usize, const MAX_TOOLS: usize> AgentHarness<MEM_CAP, MAX_TOO
             }
 
             // 1c. Observe model output: did the model request a dynamic tool?
-            if let Some((idx, args)) = self.tools.parse_explicit_call(model_out.as_str()) {
+            if let Some((idx, args)) = self.text_tools.then(|| self.tools.parse_explicit_call(model_out.as_str())).flatten() {
                 let mut tool_out = TextBuf::<512>::new();
                 let outcome = self.invoke_tool(idx, args, &mut tool_out, &mut report, &mut saw_volatile);
                 match outcome {
@@ -1270,7 +1347,7 @@ impl<const MEM_CAP: usize, const MAX_TOOLS: usize> AgentHarness<MEM_CAP, MAX_TOO
 
             // 1d. Semantic completion judge: trust exact engine EOS when reported;
             // only fall back to truncation detection when engine did NOT reach EOS.
-            let verdict = if self.last_infer_eos && !model_out.is_empty() {
+            let verdict = if matches!(end, InferenceEnd::Eos) {
                 CompletionVerdict::Done
             } else {
                 judge_semantic_completion(trimmed, model_out.as_str(), false)
@@ -1347,7 +1424,7 @@ impl<const MEM_CAP: usize, const MAX_TOOLS: usize> AgentHarness<MEM_CAP, MAX_TOO
             *saw_volatile = true;
         }
         if requires_approval {
-            let _ = write!(out, "[需审批] 工具 {} 涉及系统修改，请在右侧任务中心按 A 审批。", report.last_tool.as_str());
+            let _ = write!(out, "[需审批] 工具 {} 涉及系统修改，请选中任务后按 Ctrl+A 审批。", report.last_tool.as_str());
             return ToolOutcome::NeedsApproval;
         }
         let outcome = if let Some(f) = handler {

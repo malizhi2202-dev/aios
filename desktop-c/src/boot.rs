@@ -52,6 +52,8 @@ extern "efiapi" fn efi_main(image: uefi::Handle, table: *const uefi::SystemTable
     }
     let map = handoff.map;
     arch::disable_interrupts();
+    #[cfg(feature="guest-qwen")]
+    arch::inventory::initialize(map.ram_bytes());
     let _ = writeln!(serial, "AIOS EXIT_BOOT_SERVICES OK");
     #[cfg(all(feature="ata-probe",not(feature="package-store-test")))]
     arch::ata::boot_selftest();
