@@ -1,0 +1,25 @@
+[package]
+name = "aios-terminal"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "aios-terminal"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+default = ["guest-qwen"]
+guest-qwen = []
+terminal-bench = []
+
+[dependencies]
+sha2 = { version = "=0.10.9", default-features = false }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+opt-level = 3
+strip = "symbols"

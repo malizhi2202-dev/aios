@@ -319,8 +319,14 @@ impl Runtime {
     }
     pub fn report(&self) {
         self.worker.report();
-        if self.cpu.is_some() {
-            eprintln!("cpu_threads={}", self.cpu_threads());
+        if let Some(pool) = &self.cpu {
+            pool.report();
+            let isa = if self.stats.repacked_bytes > 0 {
+                transposed::isa_name()
+            } else {
+                "none"
+            };
+            eprintln!("repacked_isa={isa} cpu_forecast={}", self.cpu_forecast);
         }
         if let Some(d) = &self.device {
             let (graphs, launches) = d.graph_stats();

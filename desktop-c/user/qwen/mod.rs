@@ -22,14 +22,14 @@ struct SmpDispatchDesc {
     max_threads: u64,
 }
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none",target_os = "uefi"))]
 struct ProjCtx<'a, const SIX: bool> {
     job: &'a Projection<'a, SIX>,
     out_ptr: usize,
     out_len: usize,
 }
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none",target_os = "uefi"))]
 extern "win64" fn proj_worker<const SIX: bool>(tid: usize, nthreads: usize, ctx_ptr: usize) {
     let ctx = unsafe { &*(ctx_ptr as *const ProjCtx<'_, SIX>) };
     let rows = ctx.job.rows;
@@ -43,18 +43,18 @@ extern "win64" fn proj_worker<const SIX: bool>(tid: usize, nthreads: usize, ctx_
     ctx.job.cpu_block(r0, &ctx.job.weights[r0 * stride..r1 * stride], out);
 }
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none",target_os = "uefi"))]
 struct ScopeCtx<'a> {
     f: &'a (dyn Fn(usize, usize) + Sync),
 }
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none",target_os = "uefi"))]
 extern "win64" fn scope_worker(tid: usize, nthreads: usize, ctx_ptr: usize) {
     let ctx = unsafe { &*(ctx_ptr as *const ScopeCtx<'_>) };
     (ctx.f)(tid, nthreads);
 }
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none",target_os = "uefi"))]
 struct GroupedCtx<'a> {
     data: &'a [u8],
     act: &'a [Activation],
@@ -65,7 +65,7 @@ struct GroupedCtx<'a> {
     total_rows: usize,
 }
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none",target_os = "uefi"))]
 extern "win64" fn grouped_worker(tid: usize, nthreads: usize, ctx_ptr: usize) {
     let ctx = unsafe { &*(ctx_ptr as *const GroupedCtx<'_>) };
     let g0 = ctx.total_rows * tid / nthreads;
@@ -111,7 +111,7 @@ extern "win64" fn grouped_worker(tid: usize, nthreads: usize, ctx_ptr: usize) {
     }
 }
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none",target_os = "uefi"))]
 struct SwigluCtx<'a> {
     data: &'a [u8],
     act: &'a [Activation],
@@ -122,7 +122,7 @@ struct SwigluCtx<'a> {
     out_ptr: usize,
 }
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none",target_os = "uefi"))]
 extern "win64" fn swiglu_worker(tid: usize, nthreads: usize, ctx_ptr: usize) {
     const CHUNK: usize = 64;
     let ctx = unsafe { &*(ctx_ptr as *const SwigluCtx<'_>) };
@@ -173,14 +173,14 @@ extern "win64" fn swiglu_worker(tid: usize, nthreads: usize, ctx_ptr: usize) {
     }
 }
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none",target_os = "uefi"))]
 struct PickCtx<'a> {
     data: &'a [u8],
     act: &'a [Activation],
     results_ptr: usize,
 }
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none",target_os = "uefi"))]
 extern "win64" fn pick_worker(tid: usize, nthreads: usize, ctx_ptr: usize) {
     const VOCAB: usize = 151_646;
     const STRIDE: usize = 2100;
@@ -225,9 +225,9 @@ extern "win64" fn pick_worker(tid: usize, nthreads: usize, ctx_ptr: usize) {
     }
 }
 
-#[cfg(target_os = "none")]
-struct SmpProjector {
-    cpus: usize,
+#[cfg(any(target_os = "none",target_os = "uefi"))]
+pub(crate) struct SmpProjector {
+    pub(crate) cpus: usize,
 }
 
 #[cfg(target_os = "none")]
@@ -287,7 +287,7 @@ impl SmpProjector {
     }
 }
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none",target_os = "uefi"))]
 impl Projector for SmpProjector {
     fn cpu_scope(&mut self, max_threads: usize, f: &(dyn Fn(usize, usize) + Sync)) {
         if self.cpus <= 1 || max_threads < 4 {

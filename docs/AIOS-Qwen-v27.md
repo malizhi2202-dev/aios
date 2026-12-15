@@ -2,7 +2,7 @@
 
 2026-12-14 · Windows 主机 · RTX 5070 Laptop 8151 MiB · Qwen3-4B-Instruct-2507 Q4_K_M · 默认 FP32 KV
 
-[交互图表](AIOS-Qwen-v27.html) · [推理引擎](../aios-inference/README.md) · [离线包](../logs/qwen-service/aios-inference-v27.crate)
+[推理引擎](../aios-inference/README.md) · [离线包](../logs/qwen-service/aios-inference-v27.crate)
 
 **可复现的变化**　80–128 路的分块逻辑权重读取量下降 46.4%–47.4%。Tensor 临时区从 80 缩到 22 MiB。同一工作区重复提问和部分改写时，验证历史输出的命中数增加。全新问题的预测策略维持 v26。单路与并发速度会随显卡频率变化，仍未通过整体验收。
 

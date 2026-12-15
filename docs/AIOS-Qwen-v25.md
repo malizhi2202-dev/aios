@@ -2,7 +2,7 @@
 
 2026-12-14 · Windows 主机 · RTX 5070 Laptop 8151 MiB · Qwen3-4B-Instruct-2507 Q4_K_M
 
-[交互图表](AIOS-Qwen-v25.html) · [运行说明](../aios-inference/README.md) · [解码压测代码](../aios-inference/examples/scale/decode.rs) · [上阶段记录](AIOS-Qwen-v24.md)
+[运行说明](../aios-inference/README.md) · [解码压测代码](../aios-inference/examples/scale/decode.rs) · [上阶段记录](AIOS-Qwen-v24.md)
 
 **默认 FP32 路径**在 8 道题依次单路运行时，从 133.81 提高到 139.89 token/s。128 路同时解码时，平均每路从 15.50 提高至 17.40 token/s。新版两次扫测中 2,256 份计时回答、142,722 个输出 token 均逐个匹配 v24 的独立贪心参考。测试限于短输入、每条最多 64 个输出 token。尚不能据此宣布整体性能达标。
 

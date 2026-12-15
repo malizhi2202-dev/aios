@@ -91,6 +91,14 @@ pub(crate) fn supported() -> bool {
     active_isa() != Isa::None
 }
 
+pub(super) fn isa_name() -> &'static str {
+    match active_isa() {
+        Isa::Avx512Vnni => "avx512vnni",
+        Isa::Avx2 => "avx2",
+        Isa::None => "none",
+    }
+}
+
 #[inline]
 fn unpack_q4_scales(b: &[u8]) -> ([u8; 8], [u8; 8]) {
     let d = u32::from_le_bytes(b[4..8].try_into().unwrap());

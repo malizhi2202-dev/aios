@@ -133,7 +133,7 @@ unsafe extern "C" fn aios_ap_entry_trampoline() -> ! {
 }
 
 #[inline]
-fn ap_enable_fpu_avx() {
+pub(crate) fn ap_enable_fpu_avx() {
     let leaf0 = __cpuid(0);
     let leaf1 = __cpuid(1);
     let has_xsave_avx = (leaf1.ecx & ((1 << 26) | (1 << 28))) == ((1 << 26) | (1 << 28));

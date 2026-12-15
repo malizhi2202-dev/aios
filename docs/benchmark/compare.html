@@ -1,0 +1,44 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Windows · 单路实测 / Single request</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f9fb;color:#152f44;font:16px/1.65 "Segoe UI","Microsoft YaHei",sans-serif}
+main{max-width:920px;margin:auto;padding:4vw}small{letter-spacing:1px;color:#466479}h1{line-height:1.25;margin:.5em 0}
+select{margin:.5em .5em .5em 0;border:1px solid #becfda;color:inherit;padding:10px;background:white;font:inherit;border-radius:6px}
+article{background:#fff;padding:4%;margin:20px 0;border:1px solid #dce6ea;border-radius:13px;font-variant-numeric:tabular-nums}
+b{font-size:30px;color:#087768}p{color:#416077}div{display:flex;justify-content:space-between;gap:10px;margin-top:16px}
+i{display:block;height:15px;background:#087768;border-radius:4px}#base{background:#426891}
+table{border-collapse:collapse;width:100%;text-align:right}th,td{padding:.5em;border-bottom:1px solid #dde8ed}th:first-child,td:first-child{text-align:left}
+@media(max-width:480px){body{font-size:14px}th,td{padding:.25em}}
+</style><main>
+<small>WINDOWS · 2026-12-16 · QWEN3-4B Q4_K_M</small>
+<h1>单路实测 / Single request</h1>
+<p>为什么白天的天空是蓝色的？ · 16 tokens in / 64 out</p>
+<select id="backend" aria-label="Backend"><option value="cpu">CPU · 12 threads</option><option value="tensor">GPU · Tensor</option><option value="packed">GPU · Packed</option></select>
+<select id="metric" aria-label="Metric"><option value="tps">全程 / Overall</option><option value="decode">解码 / Decode</option></select>
+<article aria-live="polite"><small>三轮中位数 / Median · tok/s</small><br><b id="delta"></b>
+<div><strong id="ours"></strong><strong id="a"></strong></div><i id="bar"></i>
+<div><strong id="ref"></strong><strong id="b"></strong></div><i id="base"></i></article>
+<table><thead><tr><th>轮次 / Trial</th><th>Windows</th><th>llama.cpp</th></tr></thead><tbody id="rows"></tbody></table>
+<p id="match"></p>
+<p>同机串行测试。全程包含输入处理，llama.cpp 取服务器内部计时。<br>Sequential runs on one machine. Overall includes prefill. Server timings exclude HTTP.</p>
+</main><script>
+const data={"llamaCPU":{"label":"llama.cpp · CPU","tps":15.77,"decode":15.943,"same":0,"trials":[{"tps":15.975497580585778,"decode":16.04656049616984},{"tps":15.769986856701578,"decode":15.94254610052914},{"tps":15.175978512711424,"decode":15.365756217155697}]},"cpu":{"label":"Windows · CPU","tps":21.494,"decode":22.084,"same":0,"trials":[{"tps":21.49412370808562,"decode":22.27405359137294},{"tps":21.633424993704335,"decode":22.083899890526954},{"tps":21.375657134459562,"decode":21.75408355225538}]},"llamaCUDA":{"label":"llama.cpp · CUDA","tps":75.853,"decode":76.582,"same":3,"trials":[{"tps":101.11287356467116,"decode":101.91816456709854},{"tps":75.85320035319147,"decode":76.5818714907573},{"tps":75.82084954892518,"decode":76.51797079199743}]},"packed":{"label":"Windows · Packed","tps":90.165,"decode":95.239,"same":3,"trials":[{"tps":87.05955009256878,"decode":93.30126534287474},{"tps":90.16522777990667,"decode":95.30480139538331},{"tps":90.49607402578856,"decode":95.23910305929164}]},"tensor":{"label":"Windows · Tensor","tps":151.974,"decode":152.934,"same":3,"trials":[{"tps":163.9432448979069,"decode":165.25630465917854},{"tps":151.97387948946275,"decode":152.93415092415924},{"tps":143.53380221042056,"decode":144.95121126293918}]}};
+const el=id=>document.getElementById(id)
+const fmt=x=>x.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})
+function render(){
+ const k=el('backend').value, metric=el('metric').value
+ const a=data[k], b=data[k==='cpu'?'llamaCPU':'llamaCUDA']
+ const x=a[metric], y=b[metric], max=Math.max(x,y)
+ el('delta').textContent='+'+((x/y-1)*100).toFixed(1)+'%'
+ el('ours').textContent=a.label
+ el('ref').textContent=b.label
+ el('a').textContent=fmt(x)
+ el('b').textContent=fmt(y)
+ el('bar').style.width=100*x/max+'%'
+ el('base').style.width=100*y/max+'%'
+ el('rows').innerHTML=a.trials.map((v,i)=>'<tr><td>'+(i+1)+'</td><td>'+fmt(v[metric])+'</td><td>'+fmt(b.trials[i][metric])+'</td></tr>').join('')
+ el('match').textContent='输出逐 token 一致 / Exact token matches · '+a.same+' / 3'
+}
+el('metric').onchange=el('backend').onchange=render
+render()
+</script></html>

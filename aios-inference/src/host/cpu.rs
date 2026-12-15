@@ -597,6 +597,15 @@ impl Pool {
         self.workers.len() + 1
     }
 
+    pub(super) fn report(&self) {
+        eprintln!(
+            "cpu_threads={} small_batch_cap={} caller_pinned={}",
+            self.threads(),
+            self.dispatch_threads(1),
+            self.prev_affinity != 0
+        );
+    }
+
     /// Optimal worker count for a projection of `batch` tokens:
     /// - Memory-bandwidth-bound small-batch decode (`batch <= 3`) stays strictly inside the
     ///   primary L3 / P-core domain (`primary_cap`, e.g., 8 CCD0 physical cores on dual-CCD

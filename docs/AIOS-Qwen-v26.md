@@ -2,7 +2,7 @@
 
 2026-12-14 · Windows 主机 · RTX 5070 Laptop，8151 MiB · Qwen3-4B-Instruct-2507 Q4_K_M · 默认 FP32 KV
 
-[交互图表](AIOS-Qwen-v26.html) · [单路配对明细](../logs/qwen-service/paired-v26/pairs.csv) · [显卡采样](../logs/qwen-service/paired-v26/gpu.csv) · [可复测脚本](../tools/Compare-AiosDecode.ps1) · [本地代码包](../logs/qwen-service/aios-inference-v26.crate)
+[单路配对明细](../logs/qwen-service/paired-v26/pairs.csv) · [显卡采样](../logs/qwen-service/paired-v26/gpu.csv) · [可复测脚本](../tools/Compare-AiosDecode.ps1) · [本地代码包](../logs/qwen-service/aios-inference-v26.crate)
 
 **主要结果**　单路配对测试中，每版各输出 5,602 个 token，前向从 4,151 次降到 4,071 次。按总输出除以计时总和，速度从 136.85 增至 141.73 token/s（+3.56%）。显卡频率有波动，配对测试中重复计入首组题目。单独看另外 40 题，少跑 32 次前向，速度提高 +5.30%。首轮单路也出现过明显回退。没有证据说明所有负载都加速。原单路 2 倍、整体 4 倍和资源利用率 90% 的目标仍未通过。
 

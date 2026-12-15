@@ -4,11 +4,16 @@ use aios_inference::{
     service::Service,
 };
 use std::{
-    io::{self, BufRead, Write},
+    io::{self, BufRead, IsTerminal, Write},
     path::Path,
+    time::Instant,
 };
 fn main() -> io::Result<()> {
-    let args: Vec<_> = std::env::args().collect();
+    let mut args: Vec<_> = std::env::args().collect();
+    let stats = args.last().is_some_and(|s| s == "--stats");
+    if stats {
+        args.pop();
+    }
     let policy = match args.get(2).map(String::as_str) {
         Some("cpu") => Policy::Cpu,
         Some("tensor") => Policy::Tensor,
@@ -17,7 +22,7 @@ fn main() -> io::Result<()> {
         Some("auto") => Policy::Auto,
         _ => {
             return Err(io::Error::other(
-                "ask MODEL.gguf cpu|auto|resident|packed|tensor [K[/V][+W/A[@start..end]]]",
+                "ask MODEL.gguf cpu|auto|resident|packed|tensor [K[/V][+W/A[@start..end]]] [--stats]",
             ));
         }
     };
@@ -45,21 +50,67 @@ fn main() -> io::Result<()> {
     let mut state = server_state();
     let mut service = Service::new(&mut state, model.bytes());
     let mut out = io::stdout().lock();
-    for (id, line) in io::stdin().lock().lines().enumerate() {
+    let interactive = io::stdin().is_terminal();
+    if stats {
+        let backend = match args[2].as_str() {
+            "cpu" => format!("CPU / {} threads", rt.cpu_threads()),
+            "tensor" => "GPU / CUDA Tensor".to_owned(),
+            "packed" => "GPU / CUDA Packed".to_owned(),
+            _ => args[2].clone(),
+        };
+        writeln!(
+            out,
+            "AIOS Inference  |  {}  |  {backend}",
+            std::env::consts::OS
+        )?;
+        writeln!(
+            out,
+            "Model: {}  |  Output limit: 64 tokens",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        )?;
+    }
+    let mut input = io::stdin().lock().lines().enumerate();
+    loop {
+        if stats && interactive {
+            write!(out, "\nYou > ")?;
+            out.flush()?;
+        }
+        let Some((id, line)) = input.next() else {
+            break;
+        };
         let line = line?;
         if line.is_empty() {
             continue;
         }
+        if stats && !interactive {
+            writeln!(out, "\nYou > {line}")?;
+        }
+        let before = (rt.stats.cpu_rows, rt.stats.gpu_rows);
+        let mut first = None;
+        let mut count = 0usize;
+        let start = Instant::now();
         if let Err(e) = service.submit(1, id as u64, line.as_bytes(), 64) {
             eprintln!("request rejected: {e:?}");
             continue;
         }
+        if stats {
+            write!(out, "AI  > ")?;
+            out.flush()?;
+        }
         let mut utf8 = Vec::new();
         loop {
             let mut ids = Vec::new();
-            if !service.step(&mut rt, |event| ids.extend(event.token)) {
+            if !service.step(&mut rt, |event| {
+                if let Some(token) = event.token {
+                    if stats && first.is_none() {
+                        first = Some(start.elapsed());
+                    }
+                    ids.push(token);
+                }
+            }) {
                 break;
             }
+            count += ids.len();
             for id in ids {
                 let mut bytes = [0u8; 256];
                 let n = service
@@ -81,6 +132,25 @@ fn main() -> io::Result<()> {
             out.flush()?;
         }
         writeln!(out, "{}", String::from_utf8_lossy(&utf8))?;
+        if stats {
+            out.flush()?;
+            let elapsed = start.elapsed().as_secs_f64();
+            let ttft = first.map_or("n/a".to_owned(), |d| {
+                format!("{:.1} ms", d.as_secs_f64() * 1000.0)
+            });
+            let stop = if count == 64 { "limit" } else { "done" };
+            writeln!(
+                out,
+                "[{stop}]  {count} tokens  |  TTFT {ttft}  |  {elapsed:.3} s  |  {:.2} tok/s (overall)",
+                count as f64 / elapsed
+            )?;
+            writeln!(
+                out,
+                "Projection rows: CPU {}  /  GPU {}",
+                rt.stats.cpu_rows - before.0,
+                rt.stats.gpu_rows - before.1
+            )?;
+        }
     }
     Ok(())
 }

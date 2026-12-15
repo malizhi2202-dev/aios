@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$BootVmdk,
     [Parameter(Mandatory=$true)][string]$EfiFile,
-    [Parameter(Mandatory=$true)][string]$RootFile
+    [string]$RootFile,
+    [switch]$TerminalOnly
 )
 $ErrorActionPreference = 'Stop'
 
@@ -50,12 +51,16 @@ function Add-FatFile([byte[]]$Content) {
 }
 
 if ((Get-Crc32 ([Text.Encoding]::ASCII.GetBytes('123456789'))) -ne [uint32]3421780262) { throw 'CRC32 self-check failed' }
+if (!$TerminalOnly -and !$RootFile) { throw "Missing RootFile" }
+if ($TerminalOnly -and $RootFile) { throw "Terminal image cannot contain a root bundle" }
 foreach ($file in @($EfiFile,$RootFile)) {
+    if (!$file -and $TerminalOnly) { continue }
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Required boot file missing: $file" }
 }
 $efi = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $EfiFile))
-$root = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $RootFile))
-if ($efi.Length -eq 0 -or $root.Length -eq 0) { throw 'Boot files must be non-empty' }
+[byte[]]$root = @()
+if (!$TerminalOnly) { $root = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $RootFile)) }
+if ($efi.Length -eq 0 -or (!$TerminalOnly -and $root.Length -eq 0)) { throw 'Boot files must be non-empty' }
 if ($root.Length -gt 1024KB) { throw 'Root bundle exceeds firmware buffer' }
 
 $script:sectors = 12288
@@ -147,7 +152,6 @@ $bootSector[510] = 0x55; $bootSector[511] = 0xAA
 
 $rootDirectory = [byte[]]::new($rootSectors * $script:sectorBytes)
 Set-FatEntry $rootDirectory 0 'EFI' '' 0x10 2 0
-Set-FatEntry $rootDirectory 32 'AIOSROOT' 'BIN' 0x20 0 ([uint32]$root.Length)
 $efiDirectory = [byte[]]::new($script:clusterBytes)
 Set-FatEntry $efiDirectory 0 '.' '' 0x10 2 0
 Set-FatEntry $efiDirectory 32 '..' '' 0x10 0 0
@@ -157,8 +161,10 @@ Set-FatEntry $bootDirectory 0 '.' '' 0x10 3 0
 Set-FatEntry $bootDirectory 32 '..' '' 0x10 2 0
 $efiCluster = Add-FatFile $efi
 Set-FatEntry $bootDirectory 64 'BOOTX64' 'EFI' 0x20 $efiCluster ([uint32]$efi.Length)
-$rootCluster = Add-FatFile $root
-Set-FatEntry $rootDirectory 32 'AIOSROOT' 'BIN' 0x20 $rootCluster ([uint32]$root.Length)
+if (!$TerminalOnly) {
+    $rootCluster = Add-FatFile $root
+    Set-FatEntry $rootDirectory 32 'AIOSROOT' 'BIN' 0x20 $rootCluster ([uint32]$root.Length)
+}
 
 $efiDirectoryTarget = $script:partitionOffset + $script:dataStartSector * $script:sectorBytes
 $bootDirectoryTarget = $efiDirectoryTarget + $script:clusterBytes
@@ -200,4 +206,4 @@ $espTypeCheck = [BitConverter]::ToString($diskCheck[(2*$script:sectorBytes)..(2*
 if ($espTypeCheck -ne [BitConverter]::ToString($espType)) { throw 'GPT EFI System Partition type validation failed' }
 
 Get-FileHash -LiteralPath $flatPath,$BootVmdk -Algorithm SHA256 | ForEach-Object { '{0} {1}' -f $_.Hash, (Split-Path $_.Path -Leaf) }
-Write-Output "AIOS TASK BOOT DISK PASS sectors=$script:sectors esp=$espFirst..$espLast clusters=$script:clusterCount files=2"
+Write-Output "AIOS TASK BOOT DISK PASS sectors=$script:sectors esp=$espFirst..$espLast clusters=$script:clusterCount files=$(if($TerminalOnly){1}else{2})"

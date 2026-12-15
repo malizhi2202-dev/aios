@@ -2,7 +2,7 @@
 
 2026-12-14 · Windows 主机 · RTX 5070 Laptop 8151 MiB · Qwen3-4B-Instruct-2507 Q4_K_M
 
-[交互图表](AIOS-Qwen-v24.html) · [测试程序](../aios-inference/examples/scale.rs) · [最终逐轮记录](../logs/qwen-service/scale-v24.log) · [整卡采样](../logs/qwen-service/scale-gpu-v24.csv) · [前一阶段](AIOS-Qwen-v23.md)
+[测试程序](../aios-inference/examples/scale.rs) · [最终逐轮记录](../logs/qwen-service/scale-v24.log) · [整卡采样](../logs/qwen-service/scale-gpu-v24.csv) · [前一阶段](AIOS-Qwen-v23.md)
 
 **实测 128 路同时解码。** 每个并发档都要求单次前向计算中有相应数量的独立请求同时消费上一步生成的 token。每轮同时检查实际活跃峰值、服务端前向次数、调用方补位、回答完整性与逐 token 一致性。四档均通过。来宾继续使用共享 Rust 引擎的 CPU 路径，本次未更新 VMware 镜像。
 
