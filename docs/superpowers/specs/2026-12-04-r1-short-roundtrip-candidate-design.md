@@ -1,0 +1,17 @@
+# R1 short round-trip candidate design
+
+Status: reversible feature-gated performance experiment. The user kept the original R1→R2 dependency, <=2x warmed mixed-four short first-token p95 relative to same-source solo, and >=1.5x throughput relative to matched full R0. R1 OPEN; R2 NOT RUN.
+
+## Evidence and hypothesis
+
+The rejected kernel lease candidate had 11–14 us spacing between most early short arrivals yet 10–25 us short first-token latencies; its 12.3082x ratio failed. Its kernel policy preferred the Rust service, but the service's batch selection and reply buffering remained unchanged. The earlier short-window/first-token-flush candidate changed service policy without a kernel lease and failed at 20.9395x. Neither isolated experiment proves the combined critical path, and the lease run did not record per-request acquisition or expiry.
+
+## Candidate
+
+Use a new opt-in `r1-short-roundtrip` feature on benchmark guests only. Reuse the exact authorized client/service shared-channel identity, workspace, generation and open-page checks from the previous lease experiment. On a requesting client's yield, the kernel can grant a bounded lease to the service. Give the Rust service a safe hint for the leased client through a kernel-mediated, read-only query; the hint is a kernel task identity, never a request payload field. When that client's short request is admitted, the service may bypass its fixed two-loop batch window, prioritize its prefill/token ticks within a bounded eight-step budget, and publish the first-token response immediately. The kernel returns control to the exact client only when its authorized reply page has a pending response. On exhausted budget, stale/closed mapping, exit, cancellation, generation mismatch or service fault, invalidate and fall back to round-robin. Long work must make progress within the cap. No change to Rust model math, KV limits, result protocol, task count, one-vCPU allocation or physical disk policy.
+
+Record feature-gated counters at the end of the benchmark, outside warmed intervals: lease claims, service-preferred dispatches, exact reply handoffs, cap expiries, invalidations, and short-path service decisions. Also buffer request-level TSC phase traces in memory for an instrumented diagnostic build; do not print during warmed requests. These counters are required to distinguish a mechanism that never activates from a mechanism that activates but remains too slow.
+
+## Verification and decision
+
+Host red→green policy tests: only exact live mapped client may claim, wrong reply cannot release, cap closes, exit/reuse invalidates, short hint cannot cross workspace, long request retains fairness. Then full offline host suite; fresh QEMU and isolated one-vCPU VMware normal n2/mixed-four, slot-reuse/cancel/pressure negatives, exact-output and unchanged-disk/inventory checks. Preliminary uninstrumented same-source VMware n1 solo and mixed-four audit: reject and exact-restore if >2x; also reject on >=1.5x full-R0 throughput failure. If both pass, require repeated matched runs and the original R1 full functional, interference, memory, fairness and fault gates before R1 PASS. Any unrun gate remains NOT RUN. Atomic checkpoint after each tested item. No R2 work until full R1 acceptance.

@@ -1,0 +1,42 @@
+[package]
+name = "aios-inference"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+description = "Allocation-free AIOS Qwen inference with optional Windows host adapters"
+
+[features]
+default = []
+host = ["dep:sha2"]
+
+[dependencies]
+sha2 = { version = "0.10.9", optional = true, default-features = false }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+
+[[example]]
+name = "cpu"
+required-features = ["host"]
+
+[[example]]
+name = "accept"
+required-features = ["host"]
+
+[[example]]
+name = "ask"
+required-features = ["host"]
+
+[[example]]
+name = "ablation"
+required-features = ["host"]
+
+[[example]]
+name = "continuation"
+required-features = ["host"]
+
+[[example]]
+name = "scale"
+required-features = ["host"]

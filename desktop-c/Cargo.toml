@@ -1,0 +1,60 @@
+[package]
+name = "aios"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+autobins = false
+
+[dependencies]
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa"] }
+sha2 = { version = "=0.10.9", default-features = false }
+
+[[bin]]
+name = "aios-boot"
+path = "src/boot.rs"
+required-features = ["uefi"]
+test = false
+bench = false
+
+[[bin]]
+name = "package-builder"
+path = "src/bin/package_builder.rs"
+required-features = ["host-package-builder"]
+test = false
+bench = false
+
+[[bin]]
+name = "verify-boot-bundle"
+path = "src/bin/verify_boot_bundle.rs"
+required-features = ["host-package-builder"]
+test = false
+bench = false
+
+[features]
+uefi = []
+ata-probe = []
+ata-journal-test = ["ata-probe"]
+ata-workspace-test = ["ata-journal-test"]
+workspace-fault-test = ["ata-workspace-test"]
+file-workspace-test = ["ata-journal-test"]
+file-fault-test = ["file-workspace-test"]
+host-package-builder = []
+package-store-test = ["ata-probe"]
+task-workspace-test = ["file-workspace-test", "package-store-test"]
+approval-recovery-test = ["task-workspace-test"]
+m33-workbench = ["approval-recovery-test"]
+guest-qwen = ["m33-workbench"]
+m33-input-diagnostic = ["m33-workbench"]
+m33-audio-probe = ["m33-workbench"]
+ar5-crash-before-adapter = ["approval-recovery-test"]
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+opt-level = "z"
+lto = "fat"
+strip = "symbols"
+
+[profile.release.package.sha2]
+opt-level = 3

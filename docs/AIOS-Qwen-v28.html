@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
+<title>AIOS · 混合精度试算</title>
+<style>
+*{box-sizing:border-box}body{background:#f3f5f7;color:#162539;margin:0;font:15px/1.65 "Microsoft Yahei",sans-serif}main{max-width:980px;margin:auto;padding:5vh 4%}header,nav,footer,.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}header{font:600 13px monospace;color:#08665e;letter-spacing:1px}h1{font-size:clamp(26px,5vw,42px);margin:28px 0 4px}h2{font-size:17px;margin:0 0 15px}p{margin:4px 0 16px;color:#536376}article{display:grid;grid-template-columns:1fr 1fr;gap:16px}section{background:white;padding:22px;border-radius:18px;min-width:0;border:1px solid #dce3ec}fieldset,.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;border:0;padding:0;margin:0}label{font-size:13px;color:#465568;min-width:0}select,input,button{font:inherit;border:1px solid #cbd5dd;color:inherit;background:white;padding:9px;border-radius:8px}select,input{display:block;margin:5px 0;width:100%;font-size:15px;color:#162539}button{cursor:pointer;font-size:13px;padding:7px 12px}button:hover,button:focus-visible{background:#dbf6ef}nav{justify-content:flex-start;margin:22px 0 14px}b{font-size:23px;font-variant-numeric:tabular-nums}small{color:#536376}#meter{height:20px;border-radius:6px;overflow:hidden;display:flex;margin:18px 0 12px;background:#e3e8ef}i{background:#3751aa}i+i{background:#058574}i+i+i{background:#dc8915}#status{font-weight:600;font-size:15px;margin:10px 0}#details{font-size:14px;margin:16px 0 0}.command{margin-top:16px;background:#14253d;color:white}code{display:block;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.65 Consolas,monospace;color:#bef2e2;user-select:all}.command small{color:#c0cfdf;display:block;margin-top:12px}footer{font-size:13px;margin-top:15px;color:#536376}a{color:#16685f} @media(max-width:690px){article{grid-template-columns:1fr}section{padding:16px}main{padding:20px 4%}nav{gap:6px}} 
+</style>
+<main><header><span>AIOS　/　INFERENCE　28</span><span>RTX 5070 LAPTOP · 8 GB</span></header>
+<h1>混合精度试算</h1><p>Qwen3-4B-Instruct-2507 · Q4_K_M　按本机记录估算 8 个会话槽、每槽 128 个位置的显存占用。</p>
+<nav><button>默认配置</button><button>半精度 KV</button><button>低占用 KV</button><button>前两层 FP8</button></nav>
+<article><section><h2>选择数据格式</h2>
+<div class=grid><label>K　键缓存<select id=k></select></label><label>V　值缓存<select id=v></select></label>
+<label>W　投影权重<select id=w></select></label><label>A　输入激活<select id=a></select></label></div>
+<fieldset><label>起始层（含）<input id=lo type=number value=0 min=0 max=35></label><label>结束层（不含）<input id=hi type=number value=2 min=1 max=36></label></fieldset>
+<p id=details></p></section>
+<section aria-live=polite><h2>显存预算</h2><div class=row><b id=total></b><small>可分配 5,599 MiB</small></div>
+<div id=meter><i></i><i></i><i></i></div>
+<div class=row><span style="color:#3751aa">权重及归一化</span><strong id=wt></strong></div>
+<div class=row><span style="color:#058574">KV 缓存</span><strong id=kv></strong></div>
+<div class=row><span style="color:#99570a">工作区</span><strong id=scratch></strong></div>
+<div id=status></div><small>驱动和系统预留已从预算扣除。实际余量随其他程序变化。降低精度可能改变回答，速度需实测。</small></section></article>
+<section class=command><h2>本地对话命令</h2><code></code><small>点击选中命令。在本机 PowerShell 里执行后，输入问题并回车。页面仅做试算。</small></section>
+<footer>按 36 层计算，含每 32 个低位值的 FP32 缩放系数。<a href="AIOS-Qwen-v28.md">查看验证报告 ↗</a></footer></main>
+<script>
+const el=id=>document.getElementById(id),[k,v,w,a]=document.querySelectorAll('select'),lo=el('lo'),hi=el('hi'),cmd=document.querySelector('code')
+const size={fp32:128,fp16:64,bf16:64,fp8:36,int8:36,fp4:20,int4:20}
+w.add(new Option('原模型','gguf'))
+for(let field of [k,v,w,a])for(let f in size)field.add(new Option(f.toUpperCase(),f))
+const presets=[['fp32','fp32','gguf','int8'],['fp16','fp16','gguf','int8'],['int8','int8','gguf','int8'],['fp16','int8','fp8','fp8']]
+function preset(i){[k.value,v.value,w.value,a.value]=presets[i];lo.value=0;hi.value=2;update()}
+function update(){
+ const [K,V,W,A]=[k,v,w,a].map(x=>x.value), override=W!=='gguf'
+ a.disabled=!override;document.querySelector('fieldset').disabled=!override
+ if(!override)a.value='int8'
+ const s=lo.valueAsNumber,e=hi.valueAsNumber,ok=!override||Number.isInteger(s)&&Number.isInteger(e)&&s>=0&&e<=36&&e>s
+ let weight=2539748224
+ if(ok&&override)for(let i=s;i<e;i++){
+  const n=2560*(10240+9728*3),six=(i<4||i>=30||i%3===0)?2560*(1024+9728):0
+  weight+=n*size[W]/32-((n-six)*2368+six*3360)/4096
+ }
+ const cache=(size[K]+size[V])*32*36/1024,work=override?27:22,mb=weight/1048576,t=mb+cache+work
+ const fmt=x=>x.toFixed(1)+' MiB'
+ el('total').textContent=ok?fmt(t):'—';el('wt').textContent=ok?fmt(mb):'—';el('kv').textContent=cache+' MiB';el('scratch').textContent=work+' MiB'
+ document.querySelectorAll('i').forEach((bar,i)=>bar.style.width=ok?100*[mb,cache,work][i]/Math.max(5599,t)+'%':'0')
+ el('status').style.color=ok&&t<=5599?'#08665e':'#b5421a'
+ el('status').textContent=!ok?'请选择 0 至 36 之间的有效层范围':t>5599?'超出预算 '+fmt(t-5599):'预计余量 '+fmt(5599-t)
+ const ints=['fp4','int4','int8']
+ const math=!override?'Q4_K / Q6_K 与 INT8 激活，INT32 局部累加':ints.includes(W)&&ints.includes(A)?'INT8 矩阵乘法，INT32 局部累加':W===A&&['fp16','bf16','fp8'].includes(W)?W.toUpperCase()+' 矩阵乘法，FP32 累加':'解码后执行 FP32 乘加'
+ el('details').textContent=math+'。每个 token 的 KV 为 '+cache+' KiB。'
+ const plan=K+(K===V?'':'/'+V)+(override?'+'+W+'/'+A+'@'+s+'..'+e:'')
+ cmd.textContent=ok&&t<=5599?"Set-Location 'D:/ai/aios/aios-inference'\n& ./target/release/examples/ask.exe '../models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf' tensor '"+plan+"'":'请调整配置后再启动'
+}
+document.querySelectorAll('button').forEach((b,i)=>b.onclick=()=>preset(i))
+document.addEventListener('input',update);preset(3)
+</script></html>

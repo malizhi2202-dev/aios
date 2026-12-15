@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
+<title>AIOS v30 · 并发复测</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f6f2;color:#162e32;font:15px/1.7 "Microsoft YaHei",system-ui,sans-serif}main{max-width:970px;margin:auto;padding:40px 5%}header,footer,.legend,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,footer{justify-content:space-between}header{letter-spacing:1px;font-size:12px;font-weight:700;color:#456268}h1{font-size:clamp(26px,4vw,39px);line-height:1.35;margin:26px 0 10px;letter-spacing:-.5px}p{margin:6px 0 20px;color:#506469}article{background:white;border:1px solid #dbe2dd;padding:24px 4%;border-radius:14px;margin:24px 0}button{font:inherit;color:inherit;font-size:14px;border:1px solid #ccd8d5;background:white;padding:5px 12px;border-radius:7px;cursor:pointer}button[aria-pressed=true]{background:#104747;color:white;border-color:#104747}nav{gap:7px}a{color:#036753}section{display:grid;grid-template-columns:65px minmax(0,1fr) 80px;gap:15px 12px;align-items:center;font-variant-numeric:tabular-nums}b,em{font:600 15px/1.3 Consolas,monospace}em{text-align:right}.bar{display:flex;align-items:center;gap:10px;margin:5px 0;font:14px Consolas,monospace}.bar i{display:block;height:15px;border-radius:3px;background:#a5b5bf}.bar:last-child i{background:#07836c}.track{padding-right:68px}.legend{margin:22px 0;color:#4e6266;font-size:13px}.legend i{display:inline-block;width:12px;height:12px;background:#a5b5bf;margin-right:-6px}.legend span{margin-left:auto}details{margin-top:22px;border-top:1px solid #deebe6;padding-top:12px}summary{cursor:pointer;font-size:14px}table{width:100%;font-variant-numeric:tabular-nums;text-align:right;border-collapse:collapse;font-size:14px}td,th{border-bottom:1px solid #edf1ef;padding:4px}footer,small{font-size:13px;color:#516569}footer{border-top:1px solid #dbe2dd;padding-top:18px}h2{font-size:18px} @media(max-width:560px){main{padding:20px 4%}section{grid-template-columns:43px minmax(0,1fr) 51px;gap:12px 5px}b,em,.bar,td,th{font-size:12px}.track{padding-right:52px}.bar{gap:5px}article{padding:16px 3%}}
+</style><main>
+<header><span>AIOS　/　推理引擎　v30</span><span>2026.12.14　·　主机实测</span></header>
+<h1>128 路少跑了 3 次前向计算</h1>
+<p>Qwen3-4B Instruct 2507　·　Q4_K_M　·　FP32 KV　·　RTX 5070 Laptop</p>
+<article>
+<nav id="metrics" aria-label="选择指标"></nav>
+<div class="legend"><i></i> v29 <i style="background:#07836c"></i> v30 <span id="unit"></span></div>
+<section id="plot" aria-live="polite"></section>
+<details><summary>展开三轮原始数值</summary><table><thead><tr><th>并发</th><th>版本</th><th>第一轮</th><th>第二轮</th><th>第三轮</th></tr></thead><tbody id="rows"></tbody></table></details>
+</article>
+<h2>怎样读这组数据</h2>
+<p>图表比较最终构建和 v29 的三轮中位数，右侧给出相对变化。每档先预热一轮。每个工作区各发一条请求，最多输出 64 个 token。每版 1,104 份回答逐 token 一致。所有首字计时均包含输入处理。</p>
+<h2>单独交替复测的 128 路结果</h2>
+<p>按旧、新、新、旧的顺序加载程序，每次预热后测两轮。吞吐中位数从 2,365 升至 2,494 token/s，首字 P95 从 617 降至 433 毫秒。两组测试的运行顺序和 GPU 频率不同，分别统计。单路与外部引擎的目标仍未通过。</p>
+<footer><a href="AIOS-Qwen-v30.md">完整报告</a><a href="../logs/qwen-service/decode-control30.log">v29 原始记录</a><a href="../logs/qwen-service/decode-final30.log">v30 原始记录</a><span>全程离线 · 无外部脚本</span></footer>
+</main>
+<script>
+const samples=[[64,[{"tps":2150.04,"ttft50":298.201,"ttft95":340.189,"tpot50":24.816,"gap95":27.292,"passes":69,"slot":33.594},{"tps":2170.72,"ttft50":273.662,"ttft95":316.718,"tpot50":24.897,"gap95":26.926,"passes":69,"slot":33.917},{"tps":2205.28,"ttft50":255.184,"ttft95":294.969,"tpot50":24.726,"gap95":27.056,"passes":69,"slot":34.457}],[{"tps":2183.73,"ttft50":252.859,"ttft95":308.793,"tpot50":25.081,"gap95":28.253,"passes":68,"slot":34.121},{"tps":2144.45,"ttft50":220.983,"ttft95":273.916,"tpot50":26.088,"gap95":28.551,"passes":68,"slot":33.507},{"tps":2171.86,"ttft50":216.581,"ttft95":267.862,"tpot50":25.783,"gap95":27.48,"passes":68,"slot":33.935}]],[80,[{"tps":2208.73,"ttft50":313.611,"ttft95":368.404,"tpot50":31.038,"gap95":33.484,"passes":70,"slot":27.609},{"tps":2251.66,"ttft50":318.383,"ttft95":377.349,"tpot50":30.276,"gap95":32.272,"passes":70,"slot":28.146},{"tps":2295.97,"ttft50":311.48,"ttft95":368.315,"tpot50":29.702,"gap95":31.537,"passes":70,"slot":28.7}],[{"tps":2337.22,"ttft50":259.45,"ttft95":299.097,"tpot50":30.005,"gap95":33.437,"passes":69,"slot":29.215},{"tps":2390.46,"ttft50":254.988,"ttft95":294.736,"tpot50":29.297,"gap95":31.746,"passes":69,"slot":29.881},{"tps":2348.5,"ttft50":256.796,"ttft95":297.253,"tpot50":29.866,"gap95":32.761,"passes":69,"slot":29.356}]],[96,[{"tps":2278.24,"ttft50":467.654,"ttft95":467.711,"tpot50":34.909,"gap95":38.717,"passes":71,"slot":23.732},{"tps":2317.93,"ttft50":415.154,"ttft95":415.208,"tpot50":35.017,"gap95":38.318,"passes":71,"slot":24.145},{"tps":2279.39,"ttft50":429.673,"ttft95":429.731,"tpot50":35.49,"gap95":39.127,"passes":71,"slot":23.744}],[{"tps":2229.19,"ttft50":371.784,"ttft95":428.946,"tpot50":37.156,"gap95":40.979,"passes":70,"slot":23.221},{"tps":2286.96,"ttft50":327.403,"ttft95":378.389,"tpot50":36.767,"gap95":39.884,"passes":70,"slot":23.822},{"tps":2364.61,"ttft50":335.218,"ttft95":385.884,"tpot50":35.261,"gap95":38.126,"passes":70,"slot":24.631}]],[128,[{"tps":2386.74,"ttft50":551.826,"ttft95":617.047,"tpot50":44.954,"gap95":49.021,"passes":74,"slot":18.646},{"tps":2269.05,"ttft50":578.699,"ttft95":641.701,"tpot50":47.342,"gap95":51.151,"passes":74,"slot":17.727},{"tps":2356.33,"ttft50":563.225,"ttft95":624.785,"tpot50":45.496,"gap95":48.944,"passes":74,"slot":18.409}],[{"tps":2513.16,"ttft50":420.706,"ttft95":420.753,"tpot50":44.632,"gap95":47.877,"passes":71,"slot":19.634},{"tps":2531.2,"ttft50":416.75,"ttft95":416.798,"tpot50":44.329,"gap95":47.3,"passes":71,"slot":19.775},{"tps":2494.84,"ttft50":422.006,"ttft95":422.052,"tpot50":44.988,"gap95":48.99,"passes":71,"slot":19.491}]]];
+const metrics={ttft95:'首字 P95',ttft50:'首字 P50',tps:'总吞吐',slot:'每路吞吐',tpot50:'首字后间隔 P50',gap95:'逐 token 间隔 P95',passes:'前向次数'};
+const get=id=>document.getElementById(id);
+function display(k){
+const rate=k==='slot'||k==='tps',digits=k==='passes'?0:2;
+const med=v=>v.map(d=>d[k]).sort((a,b)=>a-b)[1];
+const scale=Math.max(...samples.flatMap(row=>row.slice(1).map(med)));
+get('unit').textContent=rate?'token/s · 越高越好':(digits?'毫秒':'次')+' · 越低越好';
+get('plot').innerHTML=samples.map(([n,a,b])=>{
+const x=med(a),y=med(b),delta=(y/x-1)*100;
+const bars=[x,y].map(v=>'<div class="bar"><i style="flex:0 0 '+(100*v/scale)+'%"></i>'+v.toFixed(digits)+'</div>').join('');
+return '<b>'+n+' 路</b><div class="track">'+bars+'</div><em style="color:'+((rate?delta:-delta)>=0?'#036c5b':'#aa4719')+'">'+(delta>0?'+':'')+delta.toFixed(2)+'%</em>'
+}).join('');
+get('rows').innerHTML=samples.map(([n,...series])=>series.map((r,i)=>'<tr><td>'+n+'</td><td>v'+(29+i)+'</td>'+r.map(d=>'<td>'+d[k]+'</td>').join('')+'</tr>').join('')).join('');
+for(const btn of get('metrics').children)btn.setAttribute('aria-pressed',String(k===btn.value))
+}
+for(const [value,label] of Object.entries(metrics)){
+const btn=document.createElement('button');btn.value=value;btn.textContent=label;btn.onclick=()=>display(value);get('metrics').appendChild(btn)
+}
+display('ttft95')
+</script></html>
