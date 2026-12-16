@@ -1,6 +1,6 @@
 # AIOS
 
-**中文** · [English](README.en.md) · [性能报告](BENCHMARK.md) · [推理引擎](aios-inference/README.md)
+**中文** · [English](README.en.md) · [性能报告](BENCHMARK.md) · [推理引擎](aios-inference/README.md) · [应用开发指南](docs/APP-DEVELOPMENT.md)
 
 AIOS 是用 Rust 编写的 x86_64 操作系统原型。它把模型放进本机的操作流程，让你用一句话打开应用、查询目录或发起文件操作，写入前可以先确认。
 
@@ -41,6 +41,14 @@ Windows 逐项串行实测，预热后取三轮中位数。CPU 两边回答有�
 - **Windows CPU**　复用线程池，按批量分配核心。本轮使用 AVX-512 VNNI、16 行权重重排和推测解码。
 - **GPU**　合并 QKV 投影，使用 INT8 Tensor Core 和 CUDA Graphs 减少重复提交。
 - **内存**　按页管理 KV 缓存，只在同一工作区内复用匹配的前缀。经典版省去桌面和运行期文件系统。
+
+## 让模型调用你的应用
+
+[应用开发指南](docs/APP-DEVELOPMENT.md)用一个文本倒序工具演示如何声明能力、签名打包、注册工具和校验权限。示例在主机模拟模型调用，接入桌面需要添加授权与路由。
+
+```powershell
+cargo run --locked --manifest-path desktop-c/Cargo.toml --example reverse
+```
 
 ## 在 Windows 上直接问答
 

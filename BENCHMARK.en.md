@@ -154,7 +154,7 @@ These are implementation choices and calculations used in this project. Paged KV
 2. **Budgeting a forward pass.** Reserve prefill and mandatory output positions first, then allocate remaining verification capacity across active requests. The input budget is 192 positions. Above 96 active requests, each gets its mandatory prediction first. [Scheduler](aios-inference/src/service.rs)
 3. **Break-even test for auxiliary compute.** With baseline time `T₀`, baseline forward count `F₀`, net extra cost `δ` per round and target speedup `s`, the maximum affordable number of rounds is `Fmax = floor(T₀ / [s × (T₀/F₀ + δ)])`.
 
-4. **Desktop capability records.** [AIOS-CAP/v1](desktop-c/src/aios_cap.rs) encodes an application action in a fixed 192-byte record with a CRC32 integrity check. The minimal terminal omits this application protocol.
+4. **Desktop capability records.** [AIOS-CAP/v1](docs/APP-DEVELOPMENT.en.md) encodes each action in 192 bytes with a 32-bit FNV-1a checksum. AIOS Classic omits this protocol.
 
 ## Reproduce
 

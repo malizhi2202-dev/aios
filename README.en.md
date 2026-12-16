@@ -1,6 +1,6 @@
 # AIOS
 
-[中文](README.md) · **English** · [Benchmarks](BENCHMARK.en.md) · [Inference engine](aios-inference/README.md)
+[中文](README.md) · **English** · [Benchmarks](BENCHMARK.en.md) · [Inference engine](aios-inference/README.md) · [App development](docs/APP-DEVELOPMENT.en.md)
 
 AIOS is an x86_64 operating system prototype written in Rust. Ask the desktop to open an app, show your current directory or prepare a file operation. You can review changes before writing to disk.
 
@@ -41,6 +41,14 @@ Each Windows backend ran separately. Values are medians of three warm trials. CP
 - **Windows CPU**　Persistent workers adapt to batch size. This run used AVX-512 VNNI, 16-row weight repacking and speculative decoding.
 - **GPU**　Fused QKV projections, INT8 Tensor Cores and CUDA Graphs reduce repeated launches.
 - **Memory**　Paged KV storage reuses matching prefixes within one workspace. Classic omits the desktop and runtime filesystem.
+
+## Expose an app to the model
+
+The [app development guide](docs/APP-DEVELOPMENT.en.md) walks through a text reversal tool, from its manifest and signed package to registration and permission checks. The host example simulates a model call. Desktop integration requires an explicit grant and route.
+
+```powershell
+cargo run --locked --manifest-path desktop-c/Cargo.toml --example reverse
+```
 
 ## Run the engine on Windows
 

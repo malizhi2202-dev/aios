@@ -1,12 +1,9 @@
 //! AIOS-CAP/v1 — Open, zero-heap, `no_std` App Capability Protocol.
 //!
-//! Any third-party `.aiospkg` application can declare natural-language actions
-//! using compact `AIOSCAP1` binary records. The AIOS Agent Harness discovers
-//! them at install/boot time, pre-embeds their intent hints via Qwen3-4B, enforces
-//! kernel AR5 permission gating (`ReadOnly` / `Mutate` / `Sensitive`), and invokes
-//! them with a uniform `(summary, deeplink, outcome)` contract supporting both:
-//! - Mode A: Direct app launch straight to `deeplink`
-//! - Mode B: Inline chat/terminal answer + one-click jump button to `deeplink`
+//! Action descriptors are separate from signed package manifests. The desktop
+//! currently creates them for sample apps when loading the Apps domain.
+//! The integrator must authorize and bind each action to a handler.
+//! See docs/APP-DEVELOPMENT.en.md and the reverse example.
 
 use crate::agent_harness::{TextBuf, ToolOutcome};
 
@@ -81,7 +78,7 @@ impl CapAction {
         dst[188..192].copy_from_slice(&crc.to_le_bytes());
     }
 
-    /// Zero-heap decode + CRC32 integrity check of a 192-byte `AIOS-CAP/v1` record.
+    /// Decode a 192-byte record and verify its FNV-1a checksum without allocation.
     pub fn decode(src: &[u8]) -> Option<Self> {
         if src.len() < RECORD_BYTES || src[0..8] != MAGIC {
             return None;

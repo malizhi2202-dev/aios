@@ -330,7 +330,7 @@ fn aios_cap_v1_wire_protocol_and_dynamic_dispatch() {
     assert_eq!(decoded.deeplink.as_str(), "app://org.example.notes/search");
     assert_eq!(decoded.permission, CapPermission::ReadOnly);
 
-    // Tampered byte MUST fail CRC integrity check!
+    // The modified byte must fail the FNV-1a checksum.
     wire[50] ^= 0xFF;
     assert!(CapAction::decode(&wire).is_none());
 }

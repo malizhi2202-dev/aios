@@ -67,7 +67,7 @@ cargo build --offline --locked --release --features host --example cpu
   - **按需动态懒加载（`lazy_load_domain`）**：开机 **0 工具注册、0 预枚举 syscall、0 预计算向量**，按 `decompose_intent()` 解析出的目标域首次按需加载对应工具与 `.aiospkg`。
   - **严格 `128B` 断句搬运 + 真实 EOS 判定**：长输入经 `split_clauses(<=96B)` 断句搬运，输出经 `relay_sentence_split()` 断句搬出，并以引擎真实 `<|im_end|>` 信号 `qwen_is_complete()` 作为唯一结束真值，杜绝误续写死循环。
 - **开放第三方能力协议 `AIOS-CAP/v1`**（[aios_cap.rs](../desktop-c/src/aios_cap.rs)）：
-  - 192 字节定长二进制协议（`MAGIC = "AIOSCAP1"` + FNV-32 完整性校验 + `ReadOnly / Mutate / Sensitive` 权限分级 + DeepLink），支持**模式 A（动作词直达打开应用）**与**模式 B（对话直接回答 + 一键 `[ 前往：<应用> ]` 跳转按钮）**。
+  - 每个动作使用 192 字节记录，包含 `AIOSCAP1`、权限分级、意图提示、深链接和 32 位 FNV-1a 校验。当前桌面为示例应用构造动作描述。第三方应用的执行、页面跳转与审批需要显式接入，见[应用开发指南](APP-DEVELOPMENT.md)。
 - **AI 原生多应用桌面**（[desktop.rs](../desktop-c/user/desktop.rs)、[workbench.rs](../desktop-c/user/workbench.rs)）：
   - 桌面 2×4 应用图标 + Windows 风格全局底部任务栏（内置全局 Harness 输入框 + 8 应用运行态下划线指示条）+ 终端内置 Harness + 窗口 `分`（双窗分屏）/ `─` / `□` / `X` 控件 + 上下滚动。
 
