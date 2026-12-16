@@ -798,7 +798,7 @@ HEAD(head128,16)
 // Match shared::head_activation, including its ordered sum and rounding.
 // Only selected rows are normalized, then converted to the shared 13-bit
 // activation representation before the per-32 tensor input pack.
-template<bool PACK>
+template<bool PACK, bool AVX2=false>
 __device__ __forceinline__ void normalize_head(const float* hidden,const unsigned* indices,
                                    const float* scales,float* out,InputTile* packed,int count){
     int token=blockIdx.x;
@@ -812,9 +812,26 @@ __device__ __forceinline__ void normalize_head(const float* hidden,const unsigne
     const float* x=hidden+indices[blockIdx.x]*2560;
     for(int i=j;i<2560;i+=256)row[i]=x[i];
     __syncthreads();
+    // Packed previously used shared::norm on the host. Its AVX2 version
+    // has 16 independent sums and reduces in the order 8,4,2,1.
+    __shared__ float partial[16];
+    if(AVX2){
+        if(j<16){
+            float v=0;
+            for(int i=j;i<2560;i+=16)v=__fadd_rn(v,__fmul_rn(row[i],row[i]));
+            partial[j]=v;
+        }
+        __syncthreads();
+    }
     if(!j){
         float sum=0;
-        for(int i=0;i<2560;i++)sum=__fadd_rn(sum,__fmul_rn(row[i],row[i]));
+        if(AVX2){
+            for(int stride=8;stride;stride>>=1)
+                for(int i=0;i<stride;i++)partial[i]=__fadd_rn(partial[i],partial[i+stride]);
+            sum=partial[0];
+        }else{
+            for(int i=0;i<2560;i++)sum=__fadd_rn(sum,__fmul_rn(row[i],row[i]));
+        }
         float a=__fadd_rn(__fdiv_rn(sum,2560.f),1.e-6f);
         float inv=__uint_as_float(0x5f3759dfu-(__float_as_uint(a)>>1));
         for(int k=0;k<3;k++){
@@ -847,6 +864,10 @@ __device__ __forceinline__ void normalize_head(const float* hidden,const unsigne
         if(PACK)pack_group(packed[(token/8)*80+i/32],token%8,i%32,rounded);
         else out[token*2560+i]=rounded;
     }
+}
+extern "C" __global__ void prepare_heads_avx2(const float* hidden,const unsigned* indices,
+                                             const float* scales,float* out){
+    normalize_head<false,true>(hidden,indices,scales,out,nullptr,0);
 }
 extern "C" __global__ void prepare_heads(const float* hidden,const unsigned* indices,
                                         const float* scales,float* out){

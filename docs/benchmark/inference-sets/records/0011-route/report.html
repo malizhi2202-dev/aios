@@ -1,0 +1,176 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>第 2 层的动态分组读取实测</title>
+<style>body{margin:auto;padding:3em 5vw 5em;max-width:1040px;background:#f6f7f7;color:#183246;font:16px/1.7 system-ui,"Microsoft YaHei";font-variant-numeric:tabular-nums}small,aside{color:#4d6172}h1,h2{line-height:1.3;letter-spacing:-.03em}h1{font-size:clamp(27px,4vw,41px)}h2{font-size:21px;margin:34px 0 14px}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:12px}header{background:white;padding:17px;border-top:4px solid #05756c}strong{font-size:26px;display:block;color:#05756c}section{overflow:auto}table{min-width:100%;border-collapse:collapse;background:white;font-size:14px;text-align:right}td,th{padding:8px 12px;white-space:nowrap;border-bottom:1px solid #d9e1e5}th{background:#183246;color:white}td:first-child,th:first-child{text-align:left}aside{font-size:14px;margin:10px 0}i{display:inline-block;height:10px;background:#087c71;margin-right:10px}tr:hover,details[open]{background:#e9f3f1}details{border-bottom:1px solid #d1dce1;padding:9px}summary{cursor:pointer}article{white-space:pre-wrap;overflow-wrap:anywhere;margin:10px 0;padding:12px;background:white}</style>
+<small>AIOS　/　Qwen3-4B-Instruct-2507　·　Q4_K_M　·　CPU 12 线程</small><h1>第 2 层的动态分组读取</h1>
+<main><header>输出逐题一致<strong>32 / 32</strong></header><header>通过量化核对的位置<strong>2,333</strong></header><header>全部投影权重减少<strong>0.00473%</strong></header><header>混合请求总吞吐变化<strong>-4.86%</strong></header></main>
+<p>每次前向平均少访问 117.57 KiB 权重，但动态路径新增的三个表平均涉及 132.07 KiB。四组对照中，第 2 层 Gate/Up 的耗时均上升。</p>
+<h2>01　收益和开销</h2>
+<section><table><thead><tr><th>指标</th><th>原版</th><th>动态版</th><th>变化</th></tr></thead><tbody>
+<tr><td>混合总吞吐 token/s</td><td>40.66</td><td>38.69</td><td>-4.86%</td></tr>
+<tr><td>1 路总吞吐 token/s</td><td>19.28</td><td>17.46</td><td>-9.41%</td></tr>
+<tr><td>2 路总吞吐 token/s</td><td>24.89</td><td>24.26</td><td>-2.53%</td></tr>
+<tr><td>4 路总吞吐 token/s</td><td>38.91</td><td>38.27</td><td>-1.66%</td></tr>
+<tr><td>8 路总吞吐 token/s</td><td>69.23</td><td>68.57</td><td>-0.96%</td></tr>
+<tr><td>首 token 中位数 ms</td><td>540.05</td><td>531.94</td><td>-1.50%</td></tr>
+<tr><td>首 token P95 ms</td><td>793.37</td><td>763.06</td><td>-3.82%</td></tr>
+<tr><td>间隔 P95 ms</td><td>69.66</td><td>73.22</td><td>+5.11%</td></tr>
+<tr><td>第 2 层 Gate/Up 平均 μs</td><td>698.98</td><td>785.35</td><td>+12.36%</td></tr>
+<tr><td>第 2 层 Gate/Up P95 μs</td><td>826.20</td><td>962.60</td><td>+16.51%</td></tr>
+<tr><td>进程 CPU 秒</td><td>320.03</td><td>323.38</td><td>+1.04%</td></tr>
+<tr><td>工作集峰值 MiB</td><td>2,626.31</td><td>2,655.56</td><td>+1.11%</td></tr>
+<tr><td>进程私有内存峰值 MiB</td><td>2,631.57</td><td>2,633.88</td><td>+0.09%</td></tr>
+</tbody></table></section>
+<aside>先在每轮内统计，再取四轮中位数。前向计时包括预测、分组、补算和通道还原。各并发组题目不同。以下前两列为运行顺序号，吞吐单位为 token/s，Gate/Up 单位为微秒。</aside>
+<section><table><thead><tr><th>原版轮号</th><th>动态轮号</th><th>原版吞吐</th><th>动态吞吐</th><th>吞吐变化</th><th>原版 Gate/Up</th><th>动态 Gate/Up</th><th>耗时变化</th></tr></thead><tbody>
+<tr><td>0</td><td>1</td><td>39.60</td><td>37.74</td><td>-4.69%</td><td>719.31</td><td>824.58</td><td>+14.64%</td></tr>
+<tr><td>3</td><td>2</td><td>40.74</td><td>39.34</td><td>-3.43%</td><td>696.01</td><td>776.79</td><td>+11.61%</td></tr>
+<tr><td>5</td><td>4</td><td>41.51</td><td>38.03</td><td>-8.39%</td><td>676.44</td><td>793.90</td><td>+17.36%</td></tr>
+<tr><td>6</td><td>7</td><td>40.59</td><td>40.92</td><td>+0.82%</td><td>701.94</td><td>767.11</td><td>+9.28%</td></tr>
+</tbody></table></section>
+<h2>02　哪些组真正提前结束了</h2><p>每次完整计算 304 组 Gate/Up，另 304 组先算 Gate。452 次前向中 436 次启用动态判断，244 次减少了读取。超过 8 个位置的前向直接执行完整计算。</p>
+<section><table><thead><tr><th>检查结果</th><th>组数</th><th>占检查组比例</th><th>省下的权重 MiB</th></tr></thead><tbody>
+<tr><td>读完 0 块后停止</td><td><i style="width:0.00px"></i>0</td><td>0.00%</td><td>0.00</td></tr>
+<tr><td>读完 2 块后停止</td><td><i style="width:0.70px"></i>262</td><td>0.47%</td><td>4.73</td></tr>
+<tr><td>读完 5 块后停止</td><td><i style="width:3.35px"></i>1,255</td><td>2.23%</td><td>14.17</td></tr>
+<tr><td>读完 8 块后停止</td><td><i style="width:12.40px"></i>4,645</td><td>8.27%</td><td>20.98</td></tr>
+<tr><td>读完 9 块后停止</td><td><i style="width:14.20px"></i>5,319</td><td>9.47%</td><td>12.01</td></tr>
+<tr><td>补齐 10 块</td><td><i style="width:119.35px"></i>44,698</td><td>79.56%</td><td>0.00</td></tr>
+</tbody></table></section>
+<aside>统计单位为组与前向的组合。只有 16 个通道在所有位置都能确认量化为零时，才省去剩余块。没有进入分段检查的后半段组共 81,229 组。</aside>
+<section><table><thead><tr><th>每次前向的逻辑访问量</th><th>KiB</th></tr></thead><tbody>
+<tr><td>省下的 Up 权重</td><td>117.57</td></tr>
+<tr><td>预测表</td><td>18.33</td></tr>
+<tr><td>后缀范数表</td><td>37.74</td></tr>
+<tr><td>恢复顺序索引</td><td>76.00</td></tr>
+</tbody></table></section>
+<aside>每个实际执行的打包权重块和用到的表项每次前向各计一次。没有测量硬件内存流量或缓存命中。临时激活和重复访问未计入。</aside><h2>03　分批与延迟</h2>
+<section><table><thead><tr><th>批号</th><th>请求数</th><th>前向次数</th><th>位置数</th><th>有节省的前向</th><th>每次前向省 KiB</th><th>输出 token</th></tr></thead><tbody>
+<tr><td>1</td><td>1</td><td>14</td><td>48</td><td>11</td><td>216.22</td><td>16</td></tr>
+<tr><td>2</td><td>1</td><td>42</td><td>153</td><td>30</td><td>113.37</td><td>53</td></tr>
+<tr><td>3</td><td>1</td><td>28</td><td>98</td><td>18</td><td>116.70</td><td>32</td></tr>
+<tr><td>4</td><td>1</td><td>39</td><td>138</td><td>18</td><td>110.41</td><td>48</td></tr>
+<tr><td>5</td><td>2</td><td>39</td><td>162</td><td>28</td><td>178.42</td><td>64</td></tr>
+<tr><td>6</td><td>2</td><td>39</td><td>169</td><td>32</td><td>432.32</td><td>64</td></tr>
+<tr><td>7</td><td>4</td><td>60</td><td>254</td><td>37</td><td>114.39</td><td>160</td></tr>
+<tr><td>8</td><td>4</td><td>65</td><td>324</td><td>23</td><td>33.37</td><td>160</td></tr>
+<tr><td>9</td><td>8</td><td>62</td><td>492</td><td>27</td><td>31.93</td><td>316</td></tr>
+<tr><td>10</td><td>8</td><td>64</td><td>495</td><td>20</td><td>46.07</td><td>320</td></tr>
+</tbody></table></section>
+<section><table><thead><tr><th>标签</th><th>请求数</th><th>原版首字 / 结束 ms</th><th>动态首字 / 结束 ms</th></tr></thead><tbody>
+<tr><td>短问</td><td>8</td><td>401.2 / 2,905.4</td><td>424.4 / 2,945.0</td></tr>
+<tr><td>长问</td><td>8</td><td>668.6 / 2,593.3</td><td>674.4 / 2,749.9</td></tr>
+<tr><td>中等长度</td><td>8</td><td>523.1 / 2,974.7</td><td>524.7 / 2,976.7</td></tr>
+<tr><td>简答</td><td>8</td><td>434.0 / 2,360.3</td><td>424.8 / 2,341.6</td></tr>
+<tr><td>私有前缀命中</td><td>0</td><td>—</td><td>—</td></tr>
+<tr><td>无私有前缀命中</td><td>32</td><td>540.1 / 2,718.9</td><td>531.9 / 2,735.8</td></tr>
+<tr><td>额外重复请求</td><td>1</td><td>138.1 / 2,584.5</td><td>133.6 / 2,552.1</td></tr>
+</tbody></table></section>
+<h2>04　逐题核对</h2><aside>点击问题查看相同的输出。核对完整 token ID 与停止原因。单独的全量审计和额外重复请求均未计入主测试吞吐。未插桩程序另核对了 33 条记录，含重复请求。</aside>
+<details><summary>0　咋理解徒步？</summary><small>输入 12　输出 16　达到上限</small><article>“徒步”是一个中文词语，通常指**不使用交通工具，依靠双脚</article></details>
+<details><summary>1　比较金星和地球的两个差异，给天文社做科普。用一句话概括核心思路。</summary><small>输入 29　输出 53　生成结束</small><article>核心思路：金星和地球虽然都是类地行星且大小相近，但金星表面温度极高、大气以二氧化碳为主，而地球则气候温和、大气以氮气和氧气为主，这导致了二者极端不同的环境和宜居性。</article></details>
+<details><summary>2　When would you use a scatter plot? Give an example.</summary><small>输入 20　输出 32　达到上限</small><article>You would use a **scatter plot** when you want to **explore the relationship between two continuous variables**—specifically, to see if there is a</article></details>
+<details><summary>3　用 Python 演示闭包，写出输入和预期输出，请简答。</summary><small>输入 26　输出 48　达到上限</small><article>当然可以！下面是一个简洁的 Python 闭包示例，包含输入、代码和预期输出。
+
+---
+
+### ✅ 闭包示例：计算平方的函数
+
+```python
+def make_square(n):
+    def square</article></details>
+<details><summary>4　共振是啥？</summary><small>输入 12　输出 16　达到上限</small><article>“共振”是一个在多个领域中都出现的术语，其核心含义</article></details>
+<details><summary>5　请帮我准备一个课堂展示，游客第一次到陌生城市，介绍步行出行的利弊，请尽量精炼。</summary><small>输入 32　输出 48　达到上限</small><article>当然可以，以下是一个精炼、适合课堂展示的关于“游客第一次到陌生城市，步行出行的利弊”内容，时长约3-5分钟，结构清晰，语言简洁易懂：
+
+---
+
+**标题：步行</article></details>
+<details><summary>6　考虑样本 2,3,3,4,98，求方差并解释含义，好吗？</summary><small>输入 31　输出 16　达到上限</small><article>我们来一步一步地计算样本数据 **2, 3, 3,</article></details>
+<details><summary>7　Explain negative numbers to a child. Use simple words.</summary><small>输入 20　输出 48　达到上限</small><article>Sure! Let's imagine you have a number line — like a straight line with numbers going left and right.
+
+On the right side, we have numbers like 1, 2, 3, 4… These are called *positive</article></details>
+<details><summary>8　What causes tides? Be concise.</summary><small>输入 16　输出 16　达到上限</small><article>Tides are caused by the gravitational pull of the Moon and the Sun on Earth</article></details>
+<details><summary>9　咋理解缺少配件？</summary><small>输入 13　输出 48　达到上限</small><article>“缺少配件”是一个常见的表达，通常用于描述某件物品或设备在使用或组装时，没有配备必要的辅助部件。我们可以从几个方面来理解“缺少配件”：
+
+---
+
+### 一、基本含义
+“</article></details>
+<details><summary>10　Write a haiku about an umbrella. Give an example.</summary><small>输入 20　输出 32　达到上限</small><article>Here's a haiku about an umbrella:
+
+**Silent storm guard,  
+Folds open to catch rain—  
+Sky's shadow, held.**
+
+*</article></details>
+<details><summary>11　咋理解停车区？</summary><small>输入 13　输出 64　达到上限</small><article>“停车区”是一个常见的交通或场所术语，通常指专门用于车辆停放的区域。理解“停车区”可以从以下几个方面入手：
+
+### 1. 基本定义
+**停车区**是指为车辆提供临时或长期停放服务的区域，通常设置在道路旁、停车场、</article></details>
+<details><summary>12　我在整理一份入门指南，为视力不好的用户改进日历应用，提出两点，用简短的中文回答。</summary><small>输入 34　输出 32　达到上限</small><article>1. 提供大字体模式和高对比度主题，便于清晰阅读。  
+2. 增加语音提醒功能，让用户通过语音获取</article></details>
+<details><summary>13　给第一次接触剪纸的游客写展签，配一个提问，请简答。</summary><small>输入 26　输出 64　达到上限</small><article>【展签内容】  
+
+🎉 欢迎来到剪纸世界！  
+
+剪纸是中国传统民间艺术，用剪刀或刻刀在纸上剪出各种图案，常用于节日、婚庆等喜庆场合。一张纸，一把剪刀，就能变成花鸟鱼虫、吉祥图案</article></details>
+<details><summary>14　请帮我准备一个课堂展示，把“别客气”译成英文，区分口语和正式用法，用简短的中文回答。</summary><small>输入 38　输出 16　达到上限</small><article>当然可以，以下是为课堂展示准备的简短中文回答：
+
+“别</article></details>
+<details><summary>15　小户型放置鞋架时，如何兼顾采光和通行空间。</summary><small>输入 23　输出 48　达到上限</small><article>在小户型中放置鞋架时，既要满足收纳需求，又要兼顾采光和通行空间，关键在于**合理规划、巧妙设计、功能优先**。以下是具体建议，帮助你在有限空间中实现美观、实用</article></details>
+<details><summary>16　聊聊快门？</summary><small>输入 12　输出 16　达到上限</small><article>当然可以！“快门”是摄影中一个非常核心又有趣的概念</article></details>
+<details><summary>17　电脑找不到投影仪，按先易后难列检查步骤。</summary><small>输入 22　输出 48　达到上限</small><article>当电脑找不到投影仪时，可以按照“先易后难”的原则，系统性地排查问题。以下是**按优先级从简单到复杂**的检查步骤，帮助你快速定位并解决问题：
+
+---
+
+### ✅</article></details>
+<details><summary>18　请帮我准备一个课堂展示，为一百份错题设计分类法，演示一次查找，请尽量精炼。</summary><small>输入 32　输出 32　达到上限</small><article>当然可以。以下是一个**精炼、清晰、适合课堂展示**的100份错题分类法演示方案，时长约5分钟，</article></details>
+<details><summary>19　Outline meeting notes. Be concise.</summary><small>输入 15　输出 64　达到上限</small><article>Meeting Notes – Concise Outline
+
+1. **Date &amp; Time**: [Insert]  
+2. **Attendees**: [List key names/roles]  
+3. **Agenda**:  
+   - Review progress on [Project/Task]  
+   - Discuss challenges &amp; blockers  
+   - Assign next steps &amp; deadlines</article></details>
+<details><summary>20　研究水温对蒸发的影响，说明要控制哪些变量。请先说结论，再说理由。</summary><small>输入 29　输出 16　达到上限</small><article>**结论：**  
+在研究水温对蒸发的影响时，需要控制</article></details>
+<details><summary>21　能介绍延迟吗？</summary><small>输入 13　输出 48　达到上限</small><article>当然可以！“延迟”是一个在多个领域中都常见的概念，具体含义会根据上下文有所不同。下面我为你介绍几种常见场景下的“延迟”含义：
+
+---
+
+### 1. **网络延迟（Network Latency</article></details>
+<details><summary>22　Give a JSON example with dates. Be concise.</summary><small>输入 18　输出 32　达到上限</small><article>{"created": "2023-10-05", "updated": "2023-10-05T14</article></details>
+<details><summary>23　合租公寓想省电，给出两条合理使用冰箱的建议，按条列出。</summary><small>输入 27　输出 60　生成结束</small><article>1. 避免频繁开关冰箱门，尽量一次性取出所需食物，减少冷气流失，降低冰箱运行频率和能耗。
+
+2. 定期清理冰箱内部，去除过期或变质食物，保持内部清洁，减少冰箱为维持低温而频繁工作的情况。</article></details>
+<details><summary>24　向交换生介绍重阳节，包括一种习俗及其寓意，请简答。</summary><small>输入 25　输出 32　达到上限</small><article>重阳节是农历九月初九，又称“敬老节”。  
+习俗之一：登高望远。  
+寓意：登高寓意避灾</article></details>
+<details><summary>25　主键是啥？</summary><small>输入 13　输出 64　达到上限</small><article>“主键”是数据库设计中的一个核心概念，用来**唯一标识数据库表中的一条记录**。
+
+---
+
+### 什么是主键（Primary Key）？
+
+主键是一个**唯一、非空**的字段（或字段组合），用于确保表中每一条记录都有一个**唯一且不可</article></details>
+<details><summary>26　Write a tagline for a festival. Give an example.</summary><small>输入 20　输出 16　达到上限</small><article>Tagline: "Where Music Meets Magic, and Every Night Feels Like</article></details>
+<details><summary>27　今天的小组任务是新手想学乒乓球，设计首节课的步骤与目标，请尽量精炼。</summary><small>输入 29　输出 48　达到上限</small><article>首节课步骤与目标（精炼版）：
+
+**目标**：建立兴趣，掌握基础动作，完成一次简单对打。
+
+**步骤**：
+1. **热身（5分钟）**：轻快活动手腕、</article></details>
+<details><summary>28　聊聊寓言？</summary><small>输入 12　输出 32　达到上限</small><article>当然可以！寓言，真是一个充满智慧与魅力的文学形式。
+
+寓言，简单来说，是一种通过虚构的故事来传达道理或教训的</article></details>
+<details><summary>29　请帮我准备一个课堂展示，打包寄送鲜花，比较两种包装方法和成本，请尽量精炼。</summary><small>输入 31　输出 64　达到上限</small><article>当然可以，以下是一个**精炼、清晰、适合课堂展示**的PPT结构，主题为“打包寄送鲜花：两种包装方法的成本对比”，总时长约5分钟，内容简洁、重点突出，便于学生理解和展示。
+
+---
+
+### 🌸课堂展示：打包寄送鲜花——</article></details>
+<details><summary>30　应聘实习岗位，怎么用社团经历说明自学能力，好吗？</summary><small>输入 22　输出 16　达到上限</small><article>这是一个非常好的问题！在应聘实习岗位时，**用社团经历来说明</article></details>
+<details><summary>31　Plan an hour of tidying.</summary><small>输入 15　输出 48　达到上限</small><article>Absolutely! Here's a clear, actionable, and stress-free **one-hour tidying plan** designed to help you feel organized, accomplished, and calm—without overwhelming you.
+
+---
+
+### 🕒 One-Hour Tidying Plan (</article></details>
+</html>

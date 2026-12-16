@@ -6,6 +6,47 @@ include!("../../examples/questions.inc");
 
 #[test]
 #[ignore = "requires NVIDIA GPU and AIOS_QWEN_FILE"]
+fn packed_template_handles_full_first_pass_cancel_and_reuse() {
+    use crate::host::tensor_state;
+    let path = PathBuf::from(std::env::var_os("AIOS_QWEN_FILE").unwrap());
+    let (m, mut rt) = Runtime::open(&path, Policy::Packed, 4096, 3072, 3).unwrap();
+    let mut state = tensor_state();
+    assert!(Service::<0>::new_tensor(&mut state, m.bytes(), &rt).is_none());
+    let mut gold = [const { Vec::new() }; 8];
+    for (i, prompt) in PROMPTS.iter().enumerate() {
+        let mut s = Service::<0>::new_device(&mut state, m.bytes(), &rt).unwrap();
+        s.submit(1, 0, prompt.as_bytes(), 12).unwrap();
+        while s.step(&mut rt, |e| gold[i].extend(e.token)) {}
+    }
+    let mut s = Service::<0>::new_device(&mut state, m.bytes(), &rt).unwrap();
+    let mut rows = [const { Vec::new() }; 11];
+    for (i, prompt) in PROMPTS.iter().enumerate() {
+        s.submit(i as u64 + 1, i as u64, prompt.as_bytes(), 12).unwrap();
+    }
+    assert!(s.step(&mut rt, |_| panic!("unexpected output on first pass")));
+    assert_eq!((s.stats.first_positions, s.stats.template_saved), (8, 21));
+    assert!(!s.cancel(1, 7));
+    assert!(s.cancel(8, 7));
+    s.submit(9, 8, PROMPTS[7].as_bytes(), 12).unwrap();
+    while s.step(&mut rt, |e| rows[e.id as usize].extend(e.token)) {}
+    assert_eq!(rows[..7], gold[..7]);
+    assert!(rows[7].is_empty());
+    assert_eq!(rows[8], gold[7]);
+    assert_eq!(s.stats.shared_tokens, 0);
+    // Only workspace 1 may find its own prompt. The public header is
+    // available to both requests after the service has been idle.
+    for (id, ws) in [(9, 1), (10, 10)] {
+        s.submit(ws, id, PROMPTS[0].as_bytes(), 12).unwrap();
+    }
+    while s.step(&mut rt, |e| rows[e.id as usize].extend(e.token)) {}
+    assert_eq!((s.stats.prefix_hits, s.stats.full_hits), (1, 1));
+    assert_eq!((s.stats.shared_tokens, s.stats.template_saved), (16, 27));
+    assert_eq!(rows[9], gold[0]);
+    assert_eq!(rows[10], gold[0]);
+}
+
+#[test]
+#[ignore = "requires NVIDIA GPU and AIOS_QWEN_FILE"]
 fn fixed_template_preserves_private_pages_across_cancel_and_refill() {
     use crate::{host::tensor_state, service::TensorService};
     let path = PathBuf::from(std::env::var_os("AIOS_QWEN_FILE").unwrap());
@@ -78,10 +119,15 @@ fn console_and_tensor_service_share_cold_forecasts() {
     let mut tensor = tensor_state();
     for i in [0, 2, 4, 7] {
         let mut expected = None;
-        for wide in [false, true] {
+        for layout in 0..3 {
             let mut answer = Vec::new();
             let prompt = PROMPTS[i].as_bytes();
-            let stats = if wide {
+            let stats = if layout == 2 {
+                let mut s = Service::<0>::new_tensor(&mut tensor, model.bytes(), &rt).unwrap();
+                s.submit(1, 1, prompt, 64).unwrap();
+                while s.step(&mut rt, |e| answer.extend(e.token)) {}
+                s.stats
+            } else if layout == 1 {
                 let mut s = TensorService::new_tensor(&mut tensor, model.bytes(), &rt).unwrap();
                 s.submit(1, 1, prompt, 64).unwrap();
                 while s.step(&mut rt, |e| answer.extend(e.token)) {}

@@ -181,6 +181,12 @@ fn input_plan<const S: usize>(
     active: usize,
     adaptive: bool,
 ) -> [usize; S] {
+    // A first narrow pass can spend three of its eight columns on the
+    // fixed header. Some requests start their private tokens next pass.
+    if width < active {
+        share_budget(&mut left, width);
+        return left;
+    }
     if adaptive {
         let total = left.iter().sum::<usize>();
         if total <= width {
@@ -390,19 +396,36 @@ impl<'a, const N: usize> Service<'a, N> {
     }
 }
 
-impl<'a> TensorService<'a> {
+impl<'a, const S: usize, const CAP: usize> Service<'a, 0, S, CAP> {
+    /// Support both the console's small tables and the wide server's.
+    /// Neither needs a host KV allocation when Tensor owns the cache.
     pub fn new_tensor(
+        engine: &'a mut ModelState<0>,
+        data: &'a [u8],
+        backend: &impl Projector,
+    ) -> Option<Self> {
+        if !backend.wide_prefill() {
+            return None;
+        }
+        Self::new_device(engine, data, backend)
+    }
+
+    /// Device-owned KV with either the narrow Packed or the wide Tensor scheduler.
+    pub fn new_device(
         engine: &'a mut ModelState<0>,
         data: &'a [u8],
         backend: &impl Projector,
     ) -> Option<Self> {
         let tokens = backend.tensor_kv_capacity();
         let slots = backend.tensor_active_limit();
-        if !backend.wide_prefill()
+        if !backend.device_prefill()
+            || (!backend.wide_prefill() && slots > B)
             || tokens % PAGE != 0
             || tokens < CTX
             || tokens > slots.saturating_mul(CTX)
             || !(B..=MAX_TENSOR_CONCURRENT).contains(&slots)
+            || slots > S
+            || tokens / PAGE > CAP
         {
             return None;
         }
@@ -519,10 +542,11 @@ impl<'a, const N: usize, const S: usize, const CAP: usize> Service<'a, N, S, CAP
     pub fn step(&mut self, backend: &mut impl Projector, mut emit: impl FnMut(Output)) -> bool {
         if N == 0 {
             assert!(
-                backend.wide_prefill()
+                backend.device_prefill()
+                    && (backend.wide_prefill() || self.slot_limit <= B)
                     && self.slot_limit <= backend.tensor_active_limit()
                     && backend.tensor_kv_capacity() >= self.pool.capacity * PAGE,
-                "wide service requires sufficient device KV"
+                "service requires sufficient device KV"
             );
         }
         backend.bind_cache(&mut self.ticket);
@@ -588,7 +612,7 @@ impl<'a, const N: usize, const S: usize, const CAP: usize> Service<'a, N, S, CAP
         let first = self.template.is_none();
         let template = *self
             .template
-            .get_or_insert_with(|| WIDTH > B && backend.supports_template());
+            .get_or_insert_with(|| backend.device_prefill() && backend.supports_template());
         let mut lead = 0;
         if template {
             if first {
@@ -615,7 +639,9 @@ impl<'a, const N: usize, const S: usize, const CAP: usize> Service<'a, N, S, CAP
             }),
             WIDTH - lead,
             active,
-            self.adaptive_prefill && active > 48,
+            // A full CPU batch has no spare decode slots. Finish short
+            // prompts early only if the remaining work still fits.
+            self.adaptive_prefill && (active > 48 || (WIDTH == 64 && active == B)),
         );
         let mut decoding = 0;
         let mut sources = [Proposal::Lookup; S];
@@ -738,7 +764,7 @@ impl<'a, const N: usize, const S: usize, const CAP: usize> Service<'a, N, S, CAP
         self.stats.evaluated_positions += n;
         self.stats.max_positions = self.stats.max_positions.max(n);
         let mut picks = [151645; MAX_TENSOR_CONCURRENT];
-        if backend.wide_prefill() {
+        if backend.device_prefill() {
             backend.prefill(
                 self.data,
                 &ids[..n],
@@ -914,6 +940,25 @@ mod tests {
         r.limit = r.len + 1;
         assert_eq!(r.proposals(Some(&h), true, true, B, &mut dst).0, 0);
     }
+    #[test]
+    fn first_narrow_prefill_shares_columns_left_after_the_header() {
+        for active in 1..=B {
+            let mut left = [0; B];
+            left[..active].fill(10);
+            let width = B - CHAT_PREFIX.len();
+            let plan = input_plan(left, width, active, false);
+            assert_eq!(plan.iter().sum::<usize>(), if active > width {
+                width
+            } else {
+                width / active * active
+            });
+            assert!(plan[active..].iter().all(|&n| n == 0));
+            if active > width {
+                assert!(plan[..width].iter().all(|&n| n == 1));
+            }
+        }
+    }
+
     #[test]
     fn prefill_avoids_early_decodes_that_would_cost_a_fourth_pass() {
         // With two spare columns the two short rows must make steady

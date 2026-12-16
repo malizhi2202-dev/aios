@@ -1,0 +1,735 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Qwen3-4B · FFN 共同激活与重排实测</title>
+<style>body{margin:auto;padding:30px 5vw 70px;max-width:1070px;background:#f8f9fa;color:#1f3443;font:16px/1.7 system-ui,"Microsoft YaHei";font-variant-numeric:tabular-nums}small,aside{color:#506575}h1{line-height:1.2;margin:12px 0}h2{margin:36px 0 12px;font-size:21px}section{overflow:auto}table{background:white;border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:right;padding:9px;border-bottom:1px solid #e2e7e9;white-space:nowrap}th:first-child,td:first-child{text-align:left}th{background:#153648;color:white;font-weight:500}b{color:#00716a}tr:hover td{background-color:#edf5f7}details{border-top:1px solid #dce4e9;padding:10px 0}summary{cursor:pointer}article{background:white;padding:12px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}i{background:#3d849d;height:8px;display:inline-block;vertical-align:middle;margin-right:10px}em{font-style:normal;color:#a45224}aside{font-size:14px;margin:8px 0}</style>
+<small>AIOS　/　CPU 实测　　Qwen3-4B-Instruct-2507　·　Q4_K_M</small><h1>共同激活聚类，能省掉多少读取？</h1>
+<p>32 道新题，1、2、4、8 路混合，正反序各跑一次。核对输出变化时以完整的 token ID 序列和停止原因为准。点击文末的问题可查看回答。</p>
+<h2>01　真实推理</h2>
+<section><table><thead><tr><th>执行方式</th><th>前向权重 MiB</th><th>相对原版</th><th>首轮 t/s</th><th>反序 t/s</th><th>平均 t/s</th><th>首字中位 ms</th><th>变化题数</th></tr></thead><tbody>
+<tr><td>原版布局</td><td>2425.89</td><td>0.00%</td><td>48.99</td><td>49.07</td><td>49.03</td><td>494.58</td><td>0/32</td></tr>
+<tr><td>完整重排</td><td>2425.89</td><td>0.00%</td><td>48.35</td><td>47.78</td><td>48.07</td><td>538.39</td><td>0/32</td></tr>
+<tr><td>保守 · 算后清零</td><td>2425.90</td><td>0.00%</td><td>47.95</td><td>49.36</td><td>48.66</td><td>512.88</td><td>16/32</td></tr>
+<tr><td>保守跳算</td><td>2393.61</td><td>-1.33%</td><td>49.09</td><td>50.07</td><td>49.58</td><td>501.93</td><td>16/32</td></tr>
+<tr><td>较大幅度 · 算后清零</td><td>2425.88</td><td>-0.00%</td><td>46.83</td><td>49.52</td><td>48.17</td><td>532.25</td><td>30/32</td></tr>
+<tr><td>较大幅度跳算</td><td>2306.74</td><td>-4.91%</td><td>48.82</td><td>50.53</td><td>49.68</td><td>519.78</td><td>30/32</td></tr>
+<tr><td>仅按贡献排序后跳算</td><td>2306.77</td><td>-4.91%</td><td>46.48</td><td>49.72</td><td>48.10</td><td>544.04</td><td>31/32</td></tr>
+</tbody></table></section>
+<aside>每次投影按 CPU 内核实际派发的权重块计一次，按前向次数归一。包含 Gate、Up、Down、注意力投影与输出头。没有硬件 DRAM 计数，也没有把缓存命中当成访问内存。首字与吞吐不含启动、权重装载、预热和重复请求。</aside>
+<h2>02　不同并发下的总吞吐</h2>
+<section><table><thead><tr><th>执行方式</th><th>单路</th><th>2 路</th><th>4 路</th><th>8 路</th><th>输出 token</th><th>前向次数</th><th>每输出 token 权重 MiB</th></tr></thead><tbody>
+<tr><td>原版布局</td><td>25.33</td><td>27.94</td><td>48.76</td><td>78.47</td><td>1239</td><td>452</td><td>884.99</td></tr>
+<tr><td>完整重排</td><td>24.96</td><td>27.44</td><td>48.36</td><td>75.79</td><td>1239</td><td>452</td><td>884.99</td></tr>
+<tr><td>保守 · 算后清零</td><td>25.22</td><td>26.64</td><td>49.46</td><td>77.89</td><td>1238</td><td>454</td><td>889.63</td></tr>
+<tr><td>保守跳算</td><td>25.11</td><td>28.77</td><td>48.24</td><td>81.01</td><td>1238</td><td>454</td><td>877.79</td></tr>
+<tr><td>较大幅度 · 算后清零</td><td>25.44</td><td>27.11</td><td>48.12</td><td>75.78</td><td>1237</td><td>450</td><td>882.50</td></tr>
+<tr><td>较大幅度跳算</td><td>26.62</td><td>27.81</td><td>49.80</td><td>77.48</td><td>1237</td><td>450</td><td>839.15</td></tr>
+<tr><td>仅按贡献排序后跳算</td><td>25.66</td><td>27.39</td><td>47.43</td><td>75.82</td><td>1228</td><td>458</td><td>860.34</td></tr>
+</tbody></table></section>
+<aside>各并发组题目不同，仅沿列比较。相同掩码下，算后清零版和实际跳算版的输出逐题一致。分歧题数不等同于错误题数。</aside>
+<h2>03　请求延迟和进程开销</h2>
+<section><table><thead><tr><th>请求分组</th><th>原版</th><th>完整重排</th><th>保守跳算</th><th>较大幅度跳算</th><th>仅按贡献排序</th></tr></thead><tbody>
+<tr><td>短问</td><td>382.5 / 2532.3</td><td>406.9 / 2586.6</td><td>380.2 / 2574.9</td><td>390.4 / 2476.7</td><td>397.9 / 2571.2</td></tr>
+<tr><td>长问</td><td>608.8 / 2321.9</td><td>661.8 / 2420.2</td><td>616.5 / 2315.8</td><td>651.0 / 2333.9</td><td>685.3 / 2384.2</td></tr>
+<tr><td>简答</td><td>409.9 / 2104.1</td><td>434.8 / 2106.5</td><td>407.3 / 2128.3</td><td>417.0 / 2075.9</td><td>423.8 / 2048.2</td></tr>
+<tr><td>中等长度</td><td>468.4 / 2483.2</td><td>511.9 / 2605.6</td><td>475.7 / 2461.5</td><td>503.2 / 2537.4</td><td>540.4 / 2696.6</td></tr>
+<tr><td>无私有前缀命中 × 31</td><td>504.8 / 2404.5</td><td>551.2 / 2542.1</td><td>513.3 / 2382.9</td><td>530.5 / 2407.3</td><td>553.0 / 2430.3</td></tr>
+<tr><td>私有前缀命中 × 1</td><td>102.5 / 1721.6</td><td>116.9 / 1751.9</td><td>104.8 / 1778.6</td><td>112.5 / 1701.6</td><td>140.2 / 1849.5</td></tr>
+<tr><td>重复请求 × 1</td><td>124.8 / 2405.5</td><td>139.0 / 2579.9</td><td>130.0 / 2483.8</td><td>163.5 / 2447.1</td><td>131.8 / 2341.3</td></tr>
+</tbody></table></section>
+<aside>每格为首 token / 结束耗时的中位数，单位毫秒。按题集标签及实际缓存命中分组，重复请求独立列出。首字 P95 和间隔 P95 分别按每轮请求和各请求内回调间隔统计。</aside>
+<section><table><thead><tr><th>执行方式</th><th>首字 P95 ms</th><th>间隔 P95 ms</th><th>CPU 秒</th><th>峰值工作集 MiB</th><th>私有峰值 MiB</th></tr></thead><tbody>
+<tr><td>原版布局</td><td>761.54</td><td>64.06</td><td>271.07</td><td>2629.11</td><td>2634.18</td></tr>
+<tr><td>完整重排</td><td>829.77</td><td>59.96</td><td>275.19</td><td>3593.02</td><td>2644.40</td></tr>
+<tr><td>保守 · 算后清零</td><td>780.13</td><td>59.63</td><td>271.54</td><td>2628.80</td><td>2637.98</td></tr>
+<tr><td>保守跳算</td><td>757.07</td><td>56.99</td><td>268.60</td><td>2659.77</td><td>2604.49</td></tr>
+<tr><td>较大幅度 · 算后清零</td><td>819.91</td><td>64.82</td><td>274.79</td><td>2628.88</td><td>2633.88</td></tr>
+<tr><td>较大幅度跳算</td><td>867.28</td><td>60.22</td><td>265.88</td><td>3369.37</td><td>2516.93</td></tr>
+<tr><td>仅按贡献排序后跳算</td><td>873.38</td><td>61.40</td><td>268.90</td><td>3369.29</td><td>2517.18</td></tr>
+</tbody></table></section>
+<aside>进程数据包含启动、预热和额外请求。私有内存每 50 毫秒采样，工作集取系统峰值。各项先按轮统计，再取两轮均值。</aside><h2>04　高贡献通道的集中程度</h2>
+<p>基于未裁减的新题轨迹，统计每层前 973 个高贡献通道会触及多少块。条形越短表示越集中。此处事后才知道活跃集合，不能将块数差直接视为实测加速。</p>
+<section><table><thead><tr><th>层</th><th>原始块数 / 608</th><th>按贡献排序</th><th>共同激活聚类</th><th>保守保留通道</th><th>较大幅度保留通道</th></tr></thead><tbody>
+<tr><td>平均</td><td><i style="width:85.27px;background:#8294a1"></i>450.8</td><td><i style="width:80.66px;background:#377a9b"></i>426.5</td><td><i style="width:76.39px;background:#117e72"></i>403.9</td><td>—</td><td>—</td></tr>
+<tr><td>0</td><td><i style="width:89.77px;background:#8294a1"></i>474.6</td><td><i style="width:89.82px;background:#377a9b"></i>474.9</td><td><i style="width:83.78px;background:#117e72"></i>443.0</td><td>9728</td><td>9728</td></tr>
+<tr><td>1</td><td><i style="width:55.45px;background:#8294a1"></i>293.2</td><td><i style="width:53.57px;background:#377a9b"></i>283.2</td><td><i style="width:49.38px;background:#117e72"></i>261.1</td><td>5696</td><td>4864</td></tr>
+<tr><td>2</td><td><i style="width:72.87px;background:#8294a1"></i>385.3</td><td><i style="width:47.12px;background:#377a9b"></i>249.1</td><td><i style="width:42.75px;background:#117e72"></i>226.0</td><td>4864</td><td>4864</td></tr>
+<tr><td>3</td><td><i style="width:64.94px;background:#8294a1"></i>343.3</td><td><i style="width:60.19px;background:#377a9b"></i>318.2</td><td><i style="width:53.19px;background:#117e72"></i>281.2</td><td>7184</td><td>4864</td></tr>
+<tr><td>4</td><td><i style="width:78.97px;background:#8294a1"></i>417.5</td><td><i style="width:66.13px;background:#377a9b"></i>349.7</td><td><i style="width:58.51px;background:#117e72"></i>309.3</td><td>9728</td><td>6928</td></tr>
+<tr><td>5</td><td><i style="width:85.16px;background:#8294a1"></i>450.3</td><td><i style="width:82.64px;background:#377a9b"></i>436.9</td><td><i style="width:78.03px;background:#117e72"></i>412.5</td><td>9728</td><td>8528</td></tr>
+<tr><td>6</td><td><i style="width:84.66px;background:#8294a1"></i>447.6</td><td><i style="width:85.45px;background:#377a9b"></i>451.8</td><td><i style="width:82.34px;background:#117e72"></i>435.3</td><td>9728</td><td>9728</td></tr>
+<tr><td>7</td><td><i style="width:83.23px;background:#8294a1"></i>440.0</td><td><i style="width:83.29px;background:#377a9b"></i>440.4</td><td><i style="width:81.24px;background:#117e72"></i>429.5</td><td>9728</td><td>8896</td></tr>
+<tr><td>8</td><td><i style="width:92.30px;background:#8294a1"></i>488.0</td><td><i style="width:91.90px;background:#377a9b"></i>485.9</td><td><i style="width:89.47px;background:#117e72"></i>473.0</td><td>9728</td><td>9216</td></tr>
+<tr><td>9</td><td><i style="width:92.03px;background:#8294a1"></i>486.6</td><td><i style="width:91.13px;background:#377a9b"></i>481.8</td><td><i style="width:88.84px;background:#117e72"></i>469.7</td><td>9728</td><td>9216</td></tr>
+<tr><td>10</td><td><i style="width:91.36px;background:#8294a1"></i>483.0</td><td><i style="width:90.76px;background:#377a9b"></i>479.9</td><td><i style="width:88.29px;background:#117e72"></i>466.8</td><td>9728</td><td>9200</td></tr>
+<tr><td>11</td><td><i style="width:91.22px;background:#8294a1"></i>482.3</td><td><i style="width:90.37px;background:#377a9b"></i>477.8</td><td><i style="width:88.08px;background:#117e72"></i>465.7</td><td>9728</td><td>9200</td></tr>
+<tr><td>12</td><td><i style="width:89.61px;background:#8294a1"></i>473.8</td><td><i style="width:88.92px;background:#377a9b"></i>470.1</td><td><i style="width:86.29px;background:#117e72"></i>456.2</td><td>9728</td><td>9200</td></tr>
+<tr><td>13</td><td><i style="width:87.71px;background:#8294a1"></i>463.7</td><td><i style="width:86.87px;background:#377a9b"></i>459.3</td><td><i style="width:83.93px;background:#117e72"></i>443.8</td><td>9728</td><td>9216</td></tr>
+<tr><td>14</td><td><i style="width:87.86px;background:#8294a1"></i>464.5</td><td><i style="width:86.17px;background:#377a9b"></i>455.6</td><td><i style="width:83.62px;background:#117e72"></i>442.1</td><td>9728</td><td>9216</td></tr>
+<tr><td>15</td><td><i style="width:87.60px;background:#8294a1"></i>463.1</td><td><i style="width:85.08px;background:#377a9b"></i>449.8</td><td><i style="width:82.62px;background:#117e72"></i>436.8</td><td>9728</td><td>9168</td></tr>
+<tr><td>16</td><td><i style="width:88.14px;background:#8294a1"></i>466.0</td><td><i style="width:85.38px;background:#377a9b"></i>451.4</td><td><i style="width:83.01px;background:#117e72"></i>438.9</td><td>9728</td><td>9152</td></tr>
+<tr><td>17</td><td><i style="width:87.99px;background:#8294a1"></i>465.2</td><td><i style="width:84.46px;background:#377a9b"></i>446.5</td><td><i style="width:81.56px;background:#117e72"></i>431.2</td><td>9728</td><td>9136</td></tr>
+<tr><td>18</td><td><i style="width:88.24px;background:#8294a1"></i>466.5</td><td><i style="width:85.05px;background:#377a9b"></i>449.6</td><td><i style="width:82.22px;background:#117e72"></i>434.7</td><td>9728</td><td>9104</td></tr>
+<tr><td>19</td><td><i style="width:87.70px;background:#8294a1"></i>463.7</td><td><i style="width:83.90px;background:#377a9b"></i>443.6</td><td><i style="width:80.62px;background:#117e72"></i>426.2</td><td>9728</td><td>9072</td></tr>
+<tr><td>20</td><td><i style="width:88.36px;background:#8294a1"></i>467.1</td><td><i style="width:84.79px;background:#377a9b"></i>448.3</td><td><i style="width:81.52px;background:#117e72"></i>431.0</td><td>9728</td><td>9104</td></tr>
+<tr><td>21</td><td><i style="width:88.03px;background:#8294a1"></i>465.4</td><td><i style="width:84.60px;background:#377a9b"></i>447.3</td><td><i style="width:81.22px;background:#117e72"></i>429.4</td><td>9728</td><td>9072</td></tr>
+<tr><td>22</td><td><i style="width:87.35px;background:#8294a1"></i>461.8</td><td><i style="width:83.06px;background:#377a9b"></i>439.1</td><td><i style="width:78.85px;background:#117e72"></i>416.9</td><td>9728</td><td>8992</td></tr>
+<tr><td>23</td><td><i style="width:88.28px;background:#8294a1"></i>466.7</td><td><i style="width:84.62px;background:#377a9b"></i>447.4</td><td><i style="width:79.71px;background:#117e72"></i>421.4</td><td>9728</td><td>8944</td></tr>
+<tr><td>24</td><td><i style="width:88.94px;background:#8294a1"></i>470.2</td><td><i style="width:84.17px;background:#377a9b"></i>445.0</td><td><i style="width:79.71px;background:#117e72"></i>421.4</td><td>9728</td><td>8896</td></tr>
+<tr><td>25</td><td><i style="width:88.91px;background:#8294a1"></i>470.1</td><td><i style="width:84.70px;background:#377a9b"></i>447.8</td><td><i style="width:80.29px;background:#117e72"></i>424.5</td><td>9728</td><td>8880</td></tr>
+<tr><td>26</td><td><i style="width:89.12px;background:#8294a1"></i>471.2</td><td><i style="width:85.69px;background:#377a9b"></i>453.0</td><td><i style="width:81.47px;background:#117e72"></i>430.7</td><td>9728</td><td>8896</td></tr>
+<tr><td>27</td><td><i style="width:87.85px;background:#8294a1"></i>464.5</td><td><i style="width:83.78px;background:#377a9b"></i>442.9</td><td><i style="width:79.32px;background:#117e72"></i>419.4</td><td>9728</td><td>8768</td></tr>
+<tr><td>28</td><td><i style="width:86.14px;background:#8294a1"></i>455.4</td><td><i style="width:81.29px;background:#377a9b"></i>429.8</td><td><i style="width:76.41px;background:#117e72"></i>404.0</td><td>9728</td><td>8528</td></tr>
+<tr><td>29</td><td><i style="width:88.22px;background:#8294a1"></i>466.4</td><td><i style="width:84.38px;background:#377a9b"></i>446.1</td><td><i style="width:80.33px;background:#117e72"></i>424.7</td><td>9728</td><td>8624</td></tr>
+<tr><td>30</td><td><i style="width:87.09px;background:#8294a1"></i>460.4</td><td><i style="width:82.10px;background:#377a9b"></i>434.1</td><td><i style="width:77.31px;background:#117e72"></i>408.7</td><td>9728</td><td>8496</td></tr>
+<tr><td>31</td><td><i style="width:87.69px;background:#8294a1"></i>463.6</td><td><i style="width:82.38px;background:#377a9b"></i>435.6</td><td><i style="width:77.23px;background:#117e72"></i>408.3</td><td>9728</td><td>8384</td></tr>
+<tr><td>32</td><td><i style="width:87.20px;background:#8294a1"></i>461.0</td><td><i style="width:80.32px;background:#377a9b"></i>424.6</td><td><i style="width:74.20px;background:#117e72"></i>392.3</td><td>9728</td><td>8320</td></tr>
+<tr><td>33</td><td><i style="width:84.83px;background:#8294a1"></i>448.5</td><td><i style="width:76.74px;background:#377a9b"></i>405.7</td><td><i style="width:68.90px;background:#117e72"></i>364.3</td><td>9728</td><td>8128</td></tr>
+<tr><td>34</td><td><i style="width:81.33px;background:#8294a1"></i>430.0</td><td><i style="width:67.26px;background:#377a9b"></i>355.6</td><td><i style="width:58.72px;background:#117e72"></i>310.5</td><td>9728</td><td>7744</td></tr>
+<tr><td>35</td><td><i style="width:73.61px;background:#8294a1"></i>389.2</td><td><i style="width:55.71px;background:#377a9b"></i>294.5</td><td><i style="width:47.22px;background:#117e72"></i>249.6</td><td>9728</td><td>9728</td></tr>
+</tbody></table></section>
+<section><table><thead><tr><th>排列</th><th>前 973 覆盖块 / 608</th><th>非零块 / 608</th><th>前 973 覆盖大块 / 38</th><th>非零大块 / 38</th></tr></thead><tbody>
+<tr><td>原始</td><td>450.82</td><td>607.27</td><td>37.33</td><td>37.99</td></tr>
+<tr><td>按贡献排序</td><td>426.45</td><td>600.87</td><td>36.38</td><td>37.64</td></tr>
+<tr><td>共同激活聚类</td><td>403.89</td><td>602.24</td><td>36.41</td><td>37.74</td></tr>
+</tbody></table></section>
+<aside>小块对应 Gate/Up 的 16 个通道，大块模拟 Down 的 256 个通道。非零按原版量化激活与 Down 列范数的乘积统计。聚类后大部分块仍有非零贡献。</aside>
+<h2>05　逐题输出对照</h2><aside>显示本轮输出上限内的内容，部分回答被截断。题号从 0 开始。原版有 31 题触达上限，逐题差异仅用于检查输出一致性。</aside>
+<details><summary>0　聊聊中秋节？　<em>变化 · 保守跳算 / 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+当然可以！中秋节是中国传统的重要节日之一，又称为“月圆节</article>
+<article><b>保守跳算</b>
+当然可以！中秋节，又称月圆节、团圆节，是中国传统的重要</article>
+<article><b>较大幅度跳算</b>
+当然可以！中秋节，又称月圆节、团圆节，是中国传统的重要</article>
+<article><b>仅按贡献排序后跳算</b>
+当然可以！中秋节是中国传统的重要节日之一，通常在农历八月十五</article>
+</details>
+<details><summary>1　用学生选课表解释主键，给出简短 SQL 示例。最后附一句简短的总结。　<em>变化 · 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+**主键解释（以学生选课表为例）：**
+
+在学生选课表中，主键用于唯一标识每一条记录。例如，每名学生选修一门课程的记录应具有唯一性，避免重复。通常，主键可以是“学号 + 课程号”的组合</article>
+<article><b>保守跳算</b>
+与原版一致</article>
+<article><b>较大幅度跳算</b>
+**主键解释（以学生选课表为例）：**
+
+在学生选课表中，主键通常用于唯一标识每一条选课记录。例如，可以使用“学号 + 课程号”组合作为主键，确保每个学生对每门课程的选课记录是唯一的。</article>
+<article><b>仅按贡献排序后跳算</b>
+**主键解释（以学生选课表为例）：**
+
+在学生选课表中，主键通常用于唯一标识每一条选课记录。例如，可以将“学生学号 + 课程编号”组合作为主键，确保每名学生对每门课程的选课记录是</article>
+</details>
+<details><summary>2　Write a haiku about an umbrella. Use simple words.　<em>变化 · 保守跳算 / 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+Rain falls, I stand—  
+Umbrella opens, keeps me dry.  
+Sun comes, I close.</article>
+<article><b>保守跳算</b>
+Rain falls, sky gray—  
+Umbrella opens, keeps me dry.  
+Sun comes through again.</article>
+<article><b>较大幅度跳算</b>
+Umbrella opens wide—  
+rain stops, sun comes through—  
+shades of blue sky.</article>
+<article><b>仅按贡献排序后跳算</b>
+Umbrella opens wide—  
+shades the rain and sky,  
+protects the child.</article>
+</details>
+<details><summary>3　用纸牌讲解面积，再给一道检验理解的练习，请简答。　<em>变化 · 保守跳算 / 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+当然可以！我们用纸牌来形象地讲解“面积”的概念，再配一道简单的练习题，帮助检验理解。
+
+---
+
+### 一、用纸牌讲解面积
+
+**情景设定**：  
+我们用纸牌</article>
+<article><b>保守跳算</b>
+当然可以！我们用纸牌来形象地讲解“面积”的概念，再给出一道简单的练习题，帮助检验理解。
+
+---
+
+### 一、用纸牌讲解面积
+
+**情景设定**：  
+我们用纸牌</article>
+<article><b>较大幅度跳算</b>
+当然可以！我们用纸牌来形象地讲解“面积”概念，再给出一道简单练习题。
+
+---
+
+### 一、用纸牌讲解面积
+
+**情景：**  
+假设你有若干张纸牌，每</article>
+<article><b>仅按贡献排序后跳算</b>
+当然可以！我们用纸牌来形象地讲解“面积”的概念，再设计一道简单的练习题来检验理解。
+
+---
+
+### 一、用纸牌讲解“面积”
+
+**材料**：几张不同形状和大小的</article>
+</details>
+<details><summary>4　介绍下摄像头。　<em>变化 · 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+当然可以！摄像头（Camera）是一种用于捕捉图像或视频的电子设备</article>
+<article><b>保守跳算</b>
+与原版一致</article>
+<article><b>较大幅度跳算</b>
+当然可以！以下是对“摄像头”的详细介绍：
+
+---
+
+### 什么是摄像头？
+
+</article>
+<article><b>仅按贡献排序后跳算</b>
+当然可以！以下是对“摄像头”的详细介绍：
+
+---
+
+### 什么是摄像头？
+
+</article>
+</details>
+<details><summary>5　周六下午有运动会，写一条招募志愿者的通知。请先说结论，再说理由。　<em>变化 · 保守跳算 / 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+【结论】诚邀您加入周六下午运动会志愿者团队，共同为运动会顺利举行贡献力量！
+
+【理由】  
+1. 运动会是校园文化的重要组成部分，需要大量热心同学协助组织与服务，志愿者将直接</article>
+<article><b>保守跳算</b>
+【结论】诚邀您加入周六下午运动会志愿者团队，共同为运动会的顺利举办贡献力量！
+
+【理由】  
+1. 运动会是校园文化的重要组成部分，需要大量热心同学协助组织与服务，志愿者将</article>
+<article><b>较大幅度跳算</b>
+**结论：诚邀您加入运动会志愿者团队，共同为运动会的顺利举行贡献力量！**
+
+**理由：**  
+1. **服务他人，收获成长**：作为志愿者，您将直接参与运动会的组织与服务，</article>
+<article><b>仅按贡献排序后跳算</b>
+**结论：诚邀您加入周六下午运动会志愿者团队！**
+
+**理由：**  
+1. 运动会是校园生活的重要组成部分，需要大量热心同学协助组织与服务，志愿者的参与能为活动顺利进行</article>
+</details>
+<details><summary>6　只用一口锅，怎么用南瓜给两人做一份晚餐，请简答。　<em>变化 · 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+用一口锅做南瓜晚餐，给两人吃，可以这样做：
+
+**做法</article>
+<article><b>保守跳算</b>
+与原版一致</article>
+<article><b>较大幅度跳算</b>
+用一口锅做南瓜晚餐，可做南瓜浓汤或南瓜煎饼</article>
+<article><b>仅按贡献排序后跳算</b>
+用一口锅做南瓜晚餐，可做“南瓜浓汤”或“</article>
+</details>
+<details><summary>7　Describe Mars from space. Use simple words.　<em>变化 · 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+From space, Mars looks like a red dot in the sky. That's because the planet has a reddish color, caused by iron in its soil. It's smaller than Earth and looks like a dusty, cold world with no water or</article>
+<article><b>保守跳算</b>
+与原版一致</article>
+<article><b>较大幅度跳算</b>
+From space, Mars looks like a red planet. Its color is mostly red because of dust and rocks on its surface. It’s smaller than Earth and has a thin atmosphere, so it’s not very warm or thick. You can see large</article>
+<article><b>仅按贡献排序后跳算</b>
+From space, Mars looks like a red ball. That's because the dust on its surface has a rusty color, like iron. It's not very bright, and it's smaller than Earth. Mars has a thin atmosphere, so it doesn</article>
+</details>
+<details><summary>8　How could we reuse coffee grounds? Use simple words.　<em>变化 · 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+Sure! Here are simple ways to reuse coffee grounds:
+
+1. **Compost</article>
+<article><b>保守跳算</b>
+与原版一致</article>
+<article><b>较大幅度跳算</b>
+Sure! Here are some simple ways to reuse coffee grounds:
+
+1. **Com</article>
+<article><b>仅按贡献排序后跳算</b>
+You can reuse coffee grounds in many simple and helpful ways:
+
+1. **Com</article>
+</details>
+<details><summary>9　鞋架是啥？　<em>变化 · 保守跳算 / 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+“鞋架”是一种用来摆放鞋子的家具或装置，通常用于家庭、办公室、鞋店或储物空间中，用来整齐地收纳鞋子，防止鞋子乱放、受潮或损坏。
+
+### 鞋架的特点</article>
+<article><b>保守跳算</b>
+“鞋架”是一种用来摆放鞋子的家具或装置，通常用于家庭、客厅、卧室、玄关或鞋柜中，用来整齐地收纳鞋子，保持空间整洁。
+
+### 鞋架的特点：
+- **材质多样</article>
+<article><b>较大幅度跳算</b>
+“鞋架”是一种用来摆放鞋子的家具或装置，通常用于客厅、卧室、玄厅或储物间等地方，用来整齐地收纳鞋子，保持空间整洁。
+
+### 鞋架的特点：
+- **结构形式</article>
+<article><b>仅按贡献排序后跳算</b>
+“鞋架”是一种用来摆放鞋子的家具或装置，通常用于客厅、卧室、走廊、储物间或鞋柜中，目的是方便收纳和取用鞋子。
+
+### 鞋架的特点：
+- **结构形式**</article>
+</details>
+<details><summary>10　Explain composition in photography. Give an example.　<em>变化 · 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+**Composition in photography** refers to the arrangement of visual elements within a photograph to create a balanced, engaging, and meaningful image. It involves how the subject,</article>
+<article><b>保守跳算</b>
+与原版一致</article>
+<article><b>较大幅度跳算</b>
+In photography, **composition** refers to the way elements within a photograph are arranged to guide the viewer’s eye, convey a message, or create visual interest.</article>
+<article><b>仅按贡献排序后跳算</b>
+**Composition in photography** refers to the arrangement of visual elements within a photograph to guide the viewer’s eye, convey a message, or create a specific mood or</article>
+</details>
+<details><summary>11　聊聊极差？　<em>变化 · 保守跳算 / 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+当然可以！“极差”是一个在统计学中非常基础又实用的概念，我们来轻松聊聊它。
+
+---
+
+### 什么是极差？
+
+**极差**（Range）是指一组数据中**最大值与最小值之差**。
+
+公式很简单：
+
+&gt; **极差 = 最大值 -</article>
+<article><b>保守跳算</b>
+当然可以！“极差”是一个在统计学中非常基础又实用的概念，我们来轻松聊聊它。
+
+---
+
+### 什么是极差？
+
+**极差（Range）** 是一组数据中**最大值与最小值之差**。
+
+简单来说：
+
+&gt; 极差 = 最大值 −</article>
+<article><b>较大幅度跳算</b>
+当然可以！“极差”是一个在统计学中常见的概念，它指的是**一组数据中最大值与最小值之间的差**。
+
+---
+
+### 一、极差的定义
+
+**极差（Range）** = 最大值 - 最小值
+
+它简单直观，是衡量数据**</article>
+<article><b>仅按贡献排序后跳算</b>
+当然可以！“极差”是一个在统计学中非常基础又实用的概念，我们来轻松聊聊它。
+
+---
+
+### 什么是极差？
+
+**极差（Range）** 是一组数据中**最大值与最小值之间的差**，用来衡量数据的**离散程度**或**波动</article>
+</details>
+<details><summary>12　给小学生解释海市蜃楼的成因，举个生活例子。分点写，控制在三句内。　<em>变化 · 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+1. 海市蜃楼是阳光穿过不同温度的空气层时，光线弯曲，让远处的物体看起来像在空中出现一样。  
+</article>
+<article><b>保守跳算</b>
+与原版一致</article>
+<article><b>较大幅度跳算</b>
+1. 海市蜃楼是阳光穿过热空气时，光线发生弯曲，让远处的物体看起来像在空中出现一样。  
+2.</article>
+<article><b>仅按贡献排序后跳算</b>
+1. 海市蜃楼是阳光穿过热空气时，光线发生弯曲，让远处的物体看起来像在天上一样。  
+2. �</article>
+</details>
+<details><summary>13　判断箱线图能否展示逐月销量趋势，并推荐替代图表。　<em>变化 · 保守跳算 / 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+**判断：箱线图不能有效展示逐月销量趋势。**
+
+### 原因分析：
+
+箱线图（Box Plot）的主要功能是：
+- 展示数据的**分布特征**，如中位数、四分位数、异常值等；
+- 用于比较**不同</article>
+<article><b>保守跳算</b>
+**判断：箱线图不能有效展示逐月销量趋势。**
+
+---
+
+### ✅ 原因分析：
+
+箱线图（Box Plot）的主要功能是：
+
+- 展示数据的**分布特征**，如中位数、四分位数、异常值等；
+- 用于</article>
+<article><b>较大幅度跳算</b>
+箱线图**不能有效展示逐月销量趋势**，原因如下：
+
+### 为什么箱线图不适合展示逐月销量趋势？
+
+1. **箱线图的用途是展示数据的分布和离群值**，而不是时间序列的变化趋势。
+   - � boxplot 显示的是中位</article>
+<article><b>仅按贡献排序后跳算</b>
+箱线图**不能有效展示逐月销量趋势**，原因如下：
+
+### 一、箱线图的局限性
+箱线图（Box Plot）主要用于展示**数据的分布特征**，如中位数、四分位数、异常值等，其核心是反映**离散</article>
+</details>
+<details><summary>14　结合打开网页的过程，说明域名起什么作用。指出一个常见误区。　<em>变化 · 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+当然可以。我们来结合“打开网页的过程”来说明**域名的作用</article>
+<article><b>保守跳算</b>
+与原版一致</article>
+<article><b>较大幅度跳算</b>
+当然可以。我们来结合“打开网页的过程”，详细说明**域名的作用</article>
+<article><b>仅按贡献排序后跳算</b>
+当然可以。我们来结合“打开网页的过程”来详细说明**域名</article>
+</details>
+<details><summary>15　窗台光照不足，吊兰叶片发黄，该如何排查，好吗？　<em>变化 · 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+吊兰叶片发黄，尤其是在窗台光照不足的情况下，是常见问题。我们可以从以下几个方面系统排查原因，并给出改善建议：
+
+---
+
+### 一、光照不足是主要原因
+
+**现象**：吊兰叶片发黄</article>
+<article><b>保守跳算</b>
+与原版一致</article>
+<article><b>较大幅度跳算</b>
+吊兰叶片发黄且窗台光照不足，是常见问题，但其实可以通过系统排查来找到根本原因并有效改善。以下是详细的排查与改善建议：
+
+---
+
+### 一、确认光照不足是主因吗？
+
+</article>
+<article><b>仅按贡献排序后跳算</b>
+吊兰叶片发黄，尤其是窗台光照不足的情况下，是常见问题。我们可以从以下几个方面系统排查原因，并给出改善建议：
+
+---
+
+### 一、光照不足是主要原因
+
+**现象**：吊兰叶片发黄</article>
+</details>
+<details><summary>16　瑜伽有啥特点？　<em>变化 · 保守跳算 / 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+瑜伽是一种起源于古印度的身心修炼体系，融合了身体姿势（</article>
+<article><b>保守跳算</b>
+瑜伽是一种起源于古印度的身心练习体系，融合了身体姿势（</article>
+<article><b>较大幅度跳算</b>
+瑜伽是一种起源于古印度的身心练习体系，融合了身体姿势（</article>
+<article><b>仅按贡献排序后跳算</b>
+瑜伽是一种起源于古印度的身心练习体系，融合了身体姿势（</article>
+</details>
+<details><summary>17　把“辛苦了”译成英文，区分口语和正式用法。　<em>变化 · 保守跳算 / 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+“辛苦了”在中文中常用于表达对他人辛勤付出的感谢或认可，根据语境和语气，可以翻译成不同的英文表达，区分口语和正式用法如下：
+
+一、口语用法（casual</article>
+<article><b>保守跳算</b>
+“辛苦了”在中文中常用于表达对他人辛勤付出的感谢或认可，根据语境和语气，可以翻译成不同的英文表达，区分口语和正式用法如下：
+
+---
+
+### 一、口语用法</article>
+<article><b>较大幅度跳算</b>
+“辛苦了”在中文中常用于表达对他人辛勤付出的感谢或认可，根据语境和语气，可以有不同的英文表达方式，区分口语和正式用法如下：
+
+---
+
+**1. �口语用法</article>
+<article><b>仅按贡献排序后跳算</b>
+“辛苦了”在中文中常用于表达对他人辛勤付出的感谢或认可，根据语境和语气，可以有不同的英文表达方式，区分口语和正式用法如下：
+
+一、口语用法（日常、亲切</article>
+</details>
+<details><summary>18　今天的小组任务是合租公寓想省电，给出两条合理使用空调的建议，请尽量精炼。　<em>变化 · 保守跳算 / 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+1. 人多时调高温度1℃，人少时调低1℃，避免过度制冷。  
+2. 使用定时功能，夜间</article>
+<article><b>保守跳算</b>
+1. 合租时统一设定空调温度，夏季不低于26℃，减少能耗。  
+2. 使用定时功能，离开时提前关闭空调</article>
+<article><b>较大幅度跳算</b>
+1. 使用定时功能，设定空调在回家前1小时开启，离开时关闭，避免空转耗电。  
+2. 保持室温</article>
+<article><b>仅按贡献排序后跳算</b>
+1. 分时段使用空调，避免高峰时段运行，降低能耗。  
+2. 合租时错峰使用，如一人使用时关闭他人</article>
+</details>
+<details><summary>19　How might a notebook help a student?　<em>变化 · 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+A notebook can help a student in several important ways:
+
+1. **Organizes Information**: A notebook allows students to keep notes, assignments, and class materials in one place, making it easier to stay organized and access information when needed.
+
+2. **Improves Focus and Retention**: Writing down notes during lectures or while</article>
+<article><b>保守跳算</b>
+与原版一致</article>
+<article><b>较大幅度跳算</b>
+A notebook can help a student in many practical and academic ways:
+
+1. **Organized Learning**: A notebook allows students to organize notes by subject, topic, or date, making it easier to review and study efficiently.
+
+2. **Active Listening and Note-Making**: It encourages students to engage actively during lectures or discussions</article>
+<article><b>仅按贡献排序后跳算</b>
+A notebook can help a student in many practical and educational ways:
+
+1. **Organized Learning**: A notebook allows students to organize notes, assignments, and class materials in a structured way, making it easier to review and study.
+
+2. **Improved Note-Making**: Students can write down key concepts, definitions, formulas</article>
+</details>
+<details><summary>20　我在整理一份入门指南，为一百份错题设计分类法，演示一次查找，请尽量精炼。　<em>均一致</em></summary>
+<article><b>原版布局</b>
+当然可以。以下是为100份错题设计的**精炼</article>
+<article><b>保守跳算</b>
+与原版一致</article>
+<article><b>较大幅度跳算</b>
+与原版一致</article>
+<article><b>仅按贡献排序后跳算</b>
+与原版一致</article>
+</details>
+<details><summary>21　能介绍步行吗？　<em>变化 · 保守跳算 / 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+当然可以！“步行”是一种常见的、最基本的移动方式，指的是人用双脚在地面上行走，不借助交通工具（如汽车、自行车、轮椅等）来移动。
+
+### 一、步行的基本含义
+步行是</article>
+<article><b>保守跳算</b>
+当然可以！“步行”是指人用双脚行走，不借助交通工具（如汽车、自行车等）来移动身体的一种基本活动方式。它是一种简单、自然、普遍存在的运动形式，几乎每个人在日常生活中都会进行</article>
+<article><b>较大幅度跳算</b>
+“步行”是一个常见的词语，通常指人用双脚走路，而不是使用交通工具（如汽车、自行车、公交等）来移动。它是一种最基本的、最自然的移动方式，也是人类日常生活中最普遍的出行方式</article>
+<article><b>仅按贡献排序后跳算</b>
+“步行”是一个常见的词语，通常指人用双脚走路，而不是使用交通工具（如汽车、自行车、公交车等）来移动。它是一种最基本的、最自然的移动方式，广泛存在于日常生活、体育锻炼、日常通</article>
+</details>
+<details><summary>22　How do you measure wind speed? Answer in Chinese.　<em>变化 · 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+测量风速的方法通常使用风速计（anemometer）。风速计是一种专门用于测量空气流动速度的仪器，常见的类型包括杯式</article>
+<article><b>保守跳算</b>
+与原版一致</article>
+<article><b>较大幅度跳算</b>
+测量风速通常使用风速计（风速仪）来完成。风速计通过检测空气流动对旋转叶片或传感器的影响，从而计算</article>
+<article><b>仅按贡献排序后跳算</b>
+测量风速的方法有多种，常见的包括：
+
+1. **使用风速计（风速仪）**：这是最直接和准确的方法。风</article>
+</details>
+<details><summary>23　给第一次接触竹编的游客写展签，配一个提问，按条列出。　<em>变化 · 保守跳算 / 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+当然可以。以下是为第一次接触竹编的游客设计的展签内容，语言亲切、易懂，配有引导性提问，按条清晰列出，便于游客阅读和互动：
+
+---
+
+**竹编展签（面向初次接触竹编的游客）**
+
+1. **什么是竹编？**  
+</article>
+<article><b>保守跳算</b>
+当然可以。以下是为第一次接触竹编的游客设计的展签内容，语言亲切、易懂，配有引导性提问，按条清晰列出，便于游客理解和互动：
+
+---
+
+**竹编艺术展签（面向初次接触竹编的游客）**
+
+1. **什么是竹编？**  
+</article>
+<article><b>较大幅度跳算</b>
+当然可以。以下是为第一次接触竹编的游客设计的展签内容，语言亲切、易懂，配有引导性提问，帮助游客更好地理解与参与：
+
+---
+
+🌿 **竹编艺术体验展签** 🌿
+
+欢迎来到竹编世界！
+
+你是否想过，一根看似普通的竹子</article>
+<article><b>仅按贡献排序后跳算</b>
+当然可以。以下是为第一次接触竹编的游客设计的展签内容，语言亲切、易懂，配有一个启发性提问，内容按条清晰列出，便于游客阅读和互动：
+
+---
+
+**竹编艺术展签**
+
+🌿 欢迎来到竹编的世界！  
+
+竹子，是</article>
+</details>
+<details><summary>24　用 Python 演示迭代器，写出输入和预期输出，按条列出。　<em>变化 · 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+当然可以！下面用 Python 演示 **迭代器（Iterator）** 的基本概念，包括如何创建迭代器、使用 `iter()` 和</article>
+<article><b>保守跳算</b>
+与原版一致</article>
+<article><b>较大幅度跳算</b>
+当然可以！下面我将用 Python 演示 **迭代器（iterator）** 的基本概念，并按条列出 **输入** 和 **预期</article>
+<article><b>仅按贡献排序后跳算</b>
+当然可以！下面用 Python 演示 **迭代器（iterator）** 的基本概念，包括输入和预期输出，按条清晰列出。
+
+</article>
+</details>
+<details><summary>25　能介绍日期吗？　<em>变化 · 保守跳算 / 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+当然可以！“日期”是一个常见的概念，我们来从几个角度详细介绍一下：
+
+---
+
+### 一、什么是“日期”？
+
+**日期**是指某一天在时间轴上的具体位置，通常用来记录或标记某个事件发生的时间。它由年、月、日三部分组成，例如：</article>
+<article><b>保守跳算</b>
+当然可以！“日期”是一个常见的概念，我们来详细介绍一下：
+
+---
+
+### 一、什么是“日期”？
+
+**日期**是指某一天在时间轴上的具体位置，通常用来记录或标记某个事件发生的时间。它由年、月、日三部分组成，例如：202</article>
+<article><b>较大幅度跳算</b>
+当然可以！“日期”是一个常见的概念，通常指某一天的具体时间，用于记录或标记事件发生的时间。我们可以从几个角度来理解“日期”：
+
+---
+
+### 一、什么是日期？
+
+**日期**（Date）是指某一天在时间轴上的具体位置，通常以年、月</article>
+<article><b>仅按贡献排序后跳算</b>
+当然可以！你提到的“日期”可能有几种不同的理解方式，我来为你详细解释一下，以便你更清楚地了解“日期”这个概念：
+
+---
+
+### 一、日期的基本含义
+
+**日期**（Date）是指用来表示某一天的特定时间点，通常包括年、</article>
+</details>
+<details><summary>26　Ask an interview question about leadership. Answer in Chinese.　<em>变化 · 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+您如何在团队成员意见不一致时，展现出领导力并推动团队</article>
+<article><b>保守跳算</b>
+与原版一致</article>
+<article><b>较大幅度跳算</b>
+您认为一位优秀的领导者在面对团队成员出现分歧或冲突时，应该</article>
+<article><b>仅按贡献排序后跳算</b>
+您认为一位优秀的领导者最重要的品质是什么？</article>
+</details>
+<details><summary>27　我在整理一份入门指南，晚饭后有九十分钟，帮我安排整理和两次休息，请尽量精炼。　<em>变化 · 保守跳算 / 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+当然可以，以下是为你量身设计的90分钟入门指南安排，节奏清晰、高效，包含两次短休息：
+
+---
+
+**90分钟入门指南（晚饭后）**
+
+- **0–30分钟：专注整理</article>
+<article><b>保守跳算</b>
+当然可以，以下是为你量身定制的90分钟入门指南安排，节奏清晰、高效，包含两次短休息：
+
+---
+
+**90分钟入门指南（晚饭后）**
+
+- **0–30分钟：专注整理</article>
+<article><b>较大幅度跳算</b>
+当然可以，以下是为你量身定制的90分钟入门指南安排，高效、简洁，包含两次休息：
+
+---
+
+**90分钟入门指南（晚饭后）**
+
+- **0–30分钟：专注整理**  
+</article>
+<article><b>仅按贡献排序后跳算</b>
+当然可以，以下是为你量身定制的90分钟入门指南安排，节奏清晰、高效，包含两次短休息：
+
+---
+
+**90分钟入门指南（晚饭后）**
+
+- **0–30分钟：专注整理</article>
+</details>
+<details><summary>28　咋理解散文？　<em>变化 · 保守跳算 / 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+“散文”是中国传统文学体裁中的一种，它与诗歌、小说、戏剧并列，是表达思想、情感、生活体验的重要形式。</article>
+<article><b>保守跳算</b>
+“散文”是一个中文文学概念，理解它可以从以下几个层面入手：
+
+---
+
+### 一、基本定义
+
+**散文**是与诗歌、小说、</article>
+<article><b>较大幅度跳算</b>
+“散文”是中国传统文学体裁之一，它与诗歌、小说、戏剧并列，是表达思想、情感、见闻和生活体验的重要</article>
+<article><b>仅按贡献排序后跳算</b>
+“散文”是中国传统文学体裁中的一种，它与诗歌、小说、戏剧并列，是表达思想、情感、生活体验和观察的一种</article>
+</details>
+<details><summary>29　请帮我准备一个课堂展示，设计一份会议纪要模板，标出必须由负责人填的项，请尽量精炼。　<em>变化 · 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+当然可以。以下是为课堂展示设计的**会议纪要模板**，简洁明了，重点突出，已标出必须由负责人填写的项目，便于课堂使用和学生实践。
+
+---
+
+# 会议纪要模板（课堂展示用）
+
+| 项目 | 内容 |
+|------|------</article>
+<article><b>保守跳算</b>
+与原版一致</article>
+<article><b>较大幅度跳算</b>
+当然可以。以下是一份**精炼、实用、结构清晰的课堂展示会议纪要模板**，并明确标出**必须由负责人填写的项**，便于课堂使用和快速记录。
+
+---
+
+# 会议纪要（课堂展示用）  
+**会议主题**：________________________  
+**</article>
+<article><b>仅按贡献排序后跳算</b>
+当然可以。以下是为课堂展示设计的**会议纪要模板**，简洁明了，突出重点，并标出必须由负责人填写的项，便于课堂使用和快速记录。
+
+---
+
+# 会议纪要模板（课堂展示用）
+
+| 项目 | 内容 |
+|--------|--------|
+</article>
+</details>
+<details><summary>30　打包寄送茶叶，比较两种包装方法和成本，请简答。　<em>变化 · 保守跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+打包寄送茶叶时，两种常见包装方法及成本对比如下：
+
+1</article>
+<article><b>保守跳算</b>
+简答：  
+方法一：使用普通纸箱包装，成本低，</article>
+<article><b>较大幅度跳算</b>
+与原版一致</article>
+<article><b>仅按贡献排序后跳算</b>
+打包寄送茶叶时，包装方法直接影响茶叶品质和运输成本。以下是</article>
+</details>
+<details><summary>31　Give two examples of adverbs. Use simple words.　<em>变化 · 较大幅度跳算 / 仅按贡献排序后跳算</em></summary>
+<article><b>原版布局</b>
+Sure! Here are two examples of adverbs using simple words:
+
+1. **fast** – "She runs fast."  
+2. **quickly** – "He speaks quickly."  
+
+Adverbs tell us how, when, where,</article>
+<article><b>保守跳算</b>
+与原版一致</article>
+<article><b>较大幅度跳算</b>
+Sure! Here are two examples of adverbs using simple words:
+
+1. **Fast** – "The cat runs fast." (It tells how the cat runs.)
+
+2. **Here** – "Put the book here." (It tells</article>
+<article><b>仅按贡献排序后跳算</b>
+Sure! Here are two examples of adverbs using simple words:
+
+1. **fast** – "The cat runs fast."  
+2. **quickly** – "She speaks quickly."  
+
+Adverbs tell how something is done.</article>
+</details>
+</html>

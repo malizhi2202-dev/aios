@@ -10,6 +10,12 @@ The default service processes up to 8 active requests per ServerEngine, up to 8 
 
 A request shares only immutable complete pages within a workspace. A full hit also needs the verified next token at the exact prompt boundary. This is not answer replay. A speculative draft is checked by the model and discarded from the first mismatch. The single-request desktop entry uses Engine and the CPU path. Its ABI exposes only the single-request path.
 
+The Packed and Tensor consoles use `Service::<0>::new_device` with GPU-owned KV.
+Packed can store the three fixed chat header tokens once per service with
+864 KiB of extra FP32 device KV. With less than 1 MiB of remaining budget
+after private KV and weights, it keeps the original per-request header.
+Only the header is public. User text and generations keep the workspace checks.
+
 ## Local console and tests
 
 Use Windows x64 with a recent stable Rust toolchain. Set the AVX2 flag only on a supported processor. Run in this directory.
@@ -36,6 +42,10 @@ The service extrapolates repeated spans and varying decimal fields from the curr
 When replay is unavailable, ordinary suffix proposals require at least four matching generated IDs in the same workspace. Equal-length matches contribute only their common continuation. On a wide backend the initial suffix probe is capped at seven positions until eight IDs have been generated. After one rejected history span, replay stops and suffix probes shrink to at most three guesses. After two rejections history stops for that request. Set `history_drafts = false` before the first request to disable this history. Drop the Service to discard its contents. A full model verification must match each proposed token before reuse. Kernel reduction order and activation quantization may change the selected token compared with other implementations.
 
 Use cpu for CPU only. auto measures split ratios for eligible projections and supports RAM and file staging. resident uses CUDA FP32 intermediate activations with the shared output-head normalization. packed uses per-32 signed 8-bit activations and DP4A with Q4_K and Q6_K weights. All GPU-resident modes require Service, enough CUDA memory and compatible drivers. They use the same page scheduler but do not trigger tiering or dynamic CPU splitting. Numerical equality is workload dependent.
+
+For performance comparisons, build the `workload` example with `--features host`
+for both versions. The [Windows workload guide](../docs/benchmark/inference-sets/README.md)
+describes fresh question sets, paired runs, and replay of archived inputs.
 
 ## CPU-only inference on Windows
 

@@ -583,10 +583,12 @@ pub struct Resident {
     weights: u64,
     cache: u64,
     kv_tokens: usize,
+    template: bool,
     storage: KvStorage,
     owner: u64,
     packed: bool,
     pack: Handle,
+    packed_head: Handle,
     matrices: [[Handle; 2]; 3],
     rms: Handle,
     rotate: Handle,
@@ -643,6 +645,11 @@ impl Resident {
             tensor: None,
             packed,
             pack: get(c"pack8")?,
+            packed_head: get(if cfg!(target_feature = "avx2") {
+                c"prepare_heads_avx2"
+            } else {
+                c"prepare_heads"
+            })?,
             matrices: [
                 [get(c"q4single")?, get(c"q6single")?],
                 [get(c"q4four")?, get(c"q6four")?],
@@ -651,6 +658,9 @@ impl Resident {
             weights: 0,
             cache: 0,
             kv_tokens,
+            // Never shrink private KV or raise the minimum Packed budget.
+            template: tensor
+                || (packed && d.remaining.saturating_sub(data.len() + kv_bytes) >= TEMPLATE_BUDGET),
             storage,
             owner: 0,
             rms: get(c"rms")?,
@@ -676,12 +686,16 @@ impl Resident {
             r.tensor = Some(Tensor::new(d, data, plan, kv_tokens)?);
             r.kv_tokens =
                 storage.capacity(kv_tokens, d.remaining.saturating_sub(TEMPLATE_BUDGET))?;
-            if std::env::var_os("AIOS_DISABLE_GRAPHS").is_none() {
-                d.graphs = graphs::Graphs::new(&d.driver._library);
-            }
         } else {
             r.weights = d.cache(data)?;
         }
+        // Both packed paths use fixed device addresses for the layer stack.
+        // Reset the cache when replacing a resident: graphs embed those addresses.
+        d.graphs = if (tensor || packed) && std::env::var_os("AIOS_DISABLE_GRAPHS").is_none() {
+            graphs::Graphs::new(&d.driver._library)
+        } else {
+            None
+        };
         r.cache = d.alloc(r.kv_bytes())?;
         d.remaining -= r.kv_bytes();
         Ok(r)
@@ -692,9 +706,12 @@ impl Resident {
     pub fn kv_tokens(&self) -> usize {
         self.kv_tokens
     }
+    pub fn supports_template(&self) -> bool {
+        self.template
+    }
     fn layer_slots(&self) -> usize {
         self.kv_tokens
-            + if self.tensor.is_some() {
+            + if self.template {
                 CHAT_PREFIX.len()
             } else {
                 0
@@ -745,6 +762,42 @@ impl Resident {
             hidden,
             x.len() * 4
         ));
+        Ok(())
+    }
+    pub fn generate_packed(
+        &self,
+        d: &Device,
+        x: &[f32],
+        positions: &[Position],
+        freq: &[f32; 64],
+        heads: &[usize],
+        ids: &mut [u32],
+    ) -> Result<(), String> {
+        assert!(self.packed && self.tensor.is_none() && ids.len() <= 8);
+        assert_eq!(heads.len(), ids.len());
+        let (hidden, indices) = self.compute(d, Inputs::Hidden(x), positions, freq, heads)?;
+        if !heads.is_empty() {
+            // The layer stack is complete. Its first scratch slot can now
+            // hold the normalized rows, disjoint from d.x and the pack buffers.
+            let norm = self.weights + (EMB - 2560 * 4) as u64;
+            d.launch(
+                self.packed_head,
+                ids.len(),
+                256,
+                &mut [hidden, indices, norm, d.scratch],
+            )?;
+            self.mat(
+                d,
+                self.weights + EMB as u64,
+                d.scratch,
+                d.y,
+                2560,
+                151646,
+                14,
+                ids.len(),
+            )?;
+            self.argmax(d, d.y, 151646, ids)?;
+        }
         Ok(())
     }
     pub fn generate(
@@ -824,9 +877,11 @@ impl Resident {
             meta[t * 129] = p.pos as u32;
             let mut private_start = 0;
             if p.template {
-                assert!(self.tensor.is_some());
-                if p.pos < CHAT_PREFIX.len() {
-                    assert!(matches!(&inputs, Inputs::Tokens(ids) if ids[t] == CHAT_PREFIX[p.pos]));
+                assert!(self.template);
+                if let Inputs::Tokens(ids) = &inputs {
+                    if p.pos < CHAT_PREFIX.len() {
+                        assert_eq!(ids[t], CHAT_PREFIX[p.pos]);
+                    }
                 }
                 private_start = CHAT_PREFIX.len().min(p.pos + 1);
                 for i in 0..private_start {
@@ -1095,8 +1150,17 @@ impl Resident {
             }
         } else {
             d.launch(self.rms, b, 256, &mut [hidden, x, scale, carry])?;
-            for (weight, dst, rows, ty) in outputs {
-                self.mat(d, weight, x, dst, 2560, rows, ty, b)?;
+            if self.packed {
+                // Sibling projections read the same normalized input. Their
+                // destinations never overlap the packed bytes or scales.
+                let packed = self.pack_activation(d, x, 2560, b)?;
+                for (weight, dst, rows, ty) in outputs {
+                    self.project_packed(d, packed, [weight, dst, 2560, rows, ty], b)?;
+                }
+            } else {
+                for (weight, dst, rows, ty) in outputs {
+                    self.mat(d, weight, x, dst, 2560, rows, ty, b)?;
+                }
             }
         }
         Ok(())
@@ -1123,9 +1187,22 @@ impl Resident {
                 &mut [w, x, y, c, r, ty, b as u64],
             );
         }
+        let packed = self.pack_activation(d, x, c, b)?;
+        self.project_packed(d, packed, [w, y, c, r, ty], b)
+    }
+    fn pack_activation(&self, d: &Device, x: u64, c: u64, b: usize) -> Result<[u64; 2], String> {
         let a = d.scratch + 0x320000;
         let s = d.scratch + 0x340000;
         d.launch(self.pack, c as usize * b / 256, 256, &mut [x, a, s])?;
+        Ok([a, s])
+    }
+    fn project_packed(
+        &self,
+        d: &Device,
+        [a, s]: [u64; 2],
+        [w, y, c, r, ty]: [u64; 5],
+        b: usize,
+    ) -> Result<(), String> {
         let f = self.matrices[if b == 1 {
             0
         } else if b <= 4 {

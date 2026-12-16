@@ -481,6 +481,46 @@ fn top_preserves_global_ids() -> Result<(), String> {
 }
 #[test]
 #[ignore = "requires NVIDIA GPU and AIOS_QWEN_FILE"]
+fn packed_head_matches_host_activation_bits() -> Result<(), String> {
+    let path = std::env::var_os("AIOS_QWEN_FILE").unwrap();
+    let (model, _) = crate::host::Model::open(std::path::Path::new(&path)).unwrap();
+    let mut d = Device::new(3072 * M, 4 * M)?;
+    let r = Resident::new(&mut d, model.bytes(), true, false, 1024)?;
+    let norm = r.weights + (EMB - 2560 * 4) as u64;
+    let mut seed = 12837u32;
+    let mut rows = vec![0f32; 8 * 2560];
+    let mut activation: crate::Activation = unsafe { std::mem::zeroed() };
+    for n in 1..=8 {
+        // Include zero input and a non-contiguous ordered selection.
+        for v in &mut rows[2560..] {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *v = (seed as i32 as f32) * 1.0e-9;
+        }
+        let indices: Vec<u32> = (0..n).map(|i| (8 * i / n) as u32).collect();
+        check!((d.driver.cuMemcpyHtoD_v2)(d.x, rows.as_ptr().cast(), rows.len() * 4));
+        check!((d.driver.cuMemcpyHtoD_v2)(d.y, indices.as_ptr().cast(), n * 4));
+        d.launch(r.packed_head, n, 256, &mut [d.x, d.y, norm, d.scratch])?;
+        let mut result = vec![0f32; n * 2560];
+        check!((d.driver.cuMemcpyDtoH_v2)(
+            result.as_mut_ptr().cast(),
+            d.scratch,
+            result.len() * 4
+        ));
+        let mut expected = [0f32; 2560];
+        for (actual, index) in result.chunks_exact(2560).zip(indices) {
+            let mut row = rows[index as usize * 2560..][..2560].to_vec();
+            crate::shared::head_activation(model.bytes(), &mut row, &mut activation);
+            activation.unpack(&mut expected);
+            for (i, (&a, &b)) in actual.iter().zip(&expected).enumerate() {
+                assert_eq!(a.to_bits(), b.to_bits(), "width {n} row {index} value {i}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NVIDIA GPU and AIOS_QWEN_FILE"]
 fn selected_head_matches_cpu() -> Result<(), String> {
     let path = std::env::var_os("AIOS_QWEN_FILE").unwrap();
     let (model, _) = crate::host::Model::open(std::path::Path::new(&path)).unwrap();

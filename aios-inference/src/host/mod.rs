@@ -31,7 +31,7 @@ pub fn server_state() -> Box<crate::ServerEngine> {
     allocate_state()
 }
 
-/// Wide Tensor inference stores the KV cache only on the GPU.
+/// Tensor and Packed inference store the KV cache only on the GPU.
 pub fn tensor_state() -> Box<crate::ModelState<0>> {
     allocate_state()
 }
@@ -176,7 +176,7 @@ impl Runtime {
         )?;
         Ok((model, runtime))
     }
-    /// Physical KV, including the three fixed chat positions on tensor runtimes.
+    /// Physical KV, including any separately reserved chat positions.
     pub fn resident_kv_bytes(&self) -> usize {
         self.resident.as_ref().map_or(0, |r| r.kv_bytes())
     }
@@ -427,7 +427,7 @@ impl Projector for Runtime {
         self.active_limit
     }
     fn tensor_kv_capacity(&self) -> usize {
-        if self.wide_prefill() {
+        if self.device_prefill() {
             self.resident.as_ref().unwrap().kv_tokens()
         } else {
             0
@@ -441,10 +441,13 @@ impl Projector for Runtime {
         }
     }
     fn supports_template(&self) -> bool {
-        self.wide_prefill()
+        self.resident.as_ref().is_some_and(|r| r.supports_template())
     }
     fn wide_prefill(&self) -> bool {
         matches!(self.policy, Policy::Tensor)
+    }
+    fn device_prefill(&self) -> bool {
+        matches!(self.policy, Policy::Tensor | Policy::Packed)
     }
     fn cpu_forecast_width(&self) -> usize {
         if self.cpu.as_ref().is_some_and(|p| p.threads() >= 4) && self.ram_budget >= 2500 * M {
@@ -481,11 +484,25 @@ impl Projector for Runtime {
         assert_eq!(picks.len(), heads.len());
         assert_eq!(p.len(), ids.len());
         let r = self.resident.as_ref().unwrap();
-        r.generate(self.device.as_ref().unwrap(), ids, p, freq, heads, picks)
-            .expect("CUDA generation");
-        let (unique, tiled) = r.projection_bytes(p.len(), heads.len());
-        self.stats.projection_bytes += unique;
-        self.stats.tiled_projection_bytes += tiled;
+        let device = self.device.as_ref().unwrap();
+        if matches!(self.policy, Policy::Packed) {
+            // Validate the only writes to the public cache before embedding.
+            for (&id, pos) in ids.iter().zip(p) {
+                if pos.template && pos.pos < crate::shared::CHAT_PREFIX.len() {
+                    assert_eq!(id, crate::shared::CHAT_PREFIX[pos.pos]);
+                }
+            }
+            self.input.resize(ids.len() * 2560, 0.);
+            crate::shared::embed(data, ids, &mut self.input);
+            r.generate_packed(device, &self.input, p, freq, heads, picks)
+                .expect("CUDA packed generation");
+        } else {
+            r.generate(device, ids, p, freq, heads, picks)
+                .expect("CUDA generation");
+            let (unique, tiled) = r.projection_bytes(p.len(), heads.len());
+            self.stats.projection_bytes += unique;
+            self.stats.tiled_projection_bytes += tiled;
+        }
         self.stats.gpu_rows +=
             p.len() * 36 * (4096 + 2048 + 2 * 2560 + 2 * 9728) + heads.len() * 151646;
     }

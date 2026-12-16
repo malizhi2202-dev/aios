@@ -538,6 +538,10 @@ pub trait Projector {
     fn wide_prefill(&self) -> bool {
         false
     }
+    /// Device-owned output selection can also serve the small-batch scheduler.
+    fn device_prefill(&self) -> bool {
+        self.wide_prefill()
+    }
     /// Total positions (including real decodes) allowed for CPU-path cold speculative lookahead.
     fn cpu_forecast_width(&self) -> usize {
         0

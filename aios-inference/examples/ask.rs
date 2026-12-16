@@ -1,6 +1,6 @@
 //! Local console. One process, one trusted workspace. No prompt persistence.
 use aios_inference::{
-    host::{Policy, Runtime, server_state},
+    host::{Policy, Runtime, server_state, tensor_state},
     service::Service,
 };
 use std::{
@@ -27,7 +27,7 @@ fn main() -> io::Result<()> {
         }
     };
     let path = Path::new(&args[1]);
-    let (model, mut rt) = if let Some(name) = args.get(3) {
+    let (model, rt) = if let Some(name) = args.get(3) {
         if !matches!(policy, Policy::Tensor) || args.len() != 4 {
             return Err(io::Error::other(
                 "one precision plan is supported in tensor mode only",
@@ -47,16 +47,33 @@ fn main() -> io::Result<()> {
     } else {
         Runtime::open(path, policy, 4096, 3072, 3)?
     };
-    let mut state = server_state();
-    let mut service = Service::new(&mut state, model.bytes());
+    let mode = args[2].as_str();
+    if matches!(mode, "tensor" | "packed") {
+        let mut state = tensor_state();
+        let service = Service::<0>::new_device(&mut state, model.bytes(), &rt)
+            .ok_or_else(|| io::Error::other("invalid console device KV capacity"))?;
+        console(rt, service, path, mode, stats)
+    } else {
+        let mut state = server_state();
+        console(rt, Service::new(&mut state, model.bytes()), path, mode, stats)
+    }
+}
+
+fn console<const N: usize>(
+    mut rt: Runtime,
+    mut service: Service<'_, N>,
+    path: &Path,
+    mode: &str,
+    stats: bool,
+) -> io::Result<()> {
     let mut out = io::stdout().lock();
     let interactive = io::stdin().is_terminal();
     if stats {
-        let backend = match args[2].as_str() {
+        let backend = match mode {
             "cpu" => format!("CPU / {} threads", rt.cpu_threads()),
             "tensor" => "GPU / CUDA Tensor".to_owned(),
             "packed" => "GPU / CUDA Packed".to_owned(),
-            _ => args[2].clone(),
+            _ => mode.to_owned(),
         };
         writeln!(
             out,
