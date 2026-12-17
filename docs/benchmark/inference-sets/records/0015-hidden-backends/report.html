@@ -1,0 +1,686 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AIOS · 跨后端隐藏状态复用</title>
+<style>body{margin:auto;padding:36px 5vw 72px;max-width:1140px;background:#f7f8fa;color:#1a3345;font:16px/1.65 system-ui,"Microsoft YaHei";font-variant-numeric:tabular-nums}small,aside{color:#4d6172}h1,h2{line-height:1.3}h1{font-size:clamp(26px,4vw,41px)}h2{font-size:23px;margin:36px 0 14px}h3{font-size:17px;margin:24px 0 10px}section{overflow:auto}table{min-width:100%;border-collapse:collapse;background:white;font-size:14px;text-align:right}td,th{padding:8px 12px;white-space:nowrap;border-bottom:1px solid #d9e1e5}th{background:#183246;color:white}td:first-child,th:first-child{text-align:left}aside{font-size:14px;margin:10px 0}.up{color:#007160}.down{color:#993e14}tr:hover,details[open]{background:#e9f3f1}details{border-bottom:1px solid #d1dce1;padding:9px}summary{cursor:pointer}article{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0;padding:12px;background:white}a{color:#03685c}</style>
+<small>AIOS　/　Qwen3-4B-Instruct-2507　·　Q4_K_M　·　0015-c83d0710e1ee48d5.tsv</small>
+<h1>同一个预测库，三种执行路径</h1>
+<p>在同一后端内比较原版与动态预测。每种配置跑两轮，每轮 32 题，混合后再逐题单路。预热、装载、额外重复单列。共 792 条记录核对了完整输出 ID、停止原因和输入信息。</p>
+<section><table><thead><tr><th>执行路径</th><th>输出 token</th><th>原版 token/s</th><th>动态 token/s</th><th>平均变化</th><th>正序</th><th>反序</th><th>完整前向</th><th>计算位置</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>1176</td><td>13.75</td><td>16.84</td><td><b class="up">+22.47%</b></td><td>+40.26%</td><td>+9.00%</td><td>982 → 851</td><td>3491 → 3401</td></tr>
+<tr><td>CPU · VNNI · 混合</td><td>1176</td><td>29.46</td><td>28.82</td><td><b class="down">-2.18%</b></td><td>-5.25%</td><td>+0.50%</td><td>412 → 380</td><td>2181 → 2216</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>1177</td><td>84.49</td><td>89.63</td><td><b class="up">+6.09%</b></td><td>+5.93%</td><td>+6.26%</td><td>1215 → 1033</td><td>1768 → 2232</td></tr>
+<tr><td>GPU · Packed · 混合</td><td>1177</td><td>156.23</td><td>155.99</td><td><b class="down">-0.15%</b></td><td>-0.09%</td><td>-0.21%</td><td>518 → 479</td><td>1743 → 1894</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>1159</td><td>118.34</td><td>134.52</td><td><b class="up">+13.67%</b></td><td>+11.32%</td><td>+16.12%</td><td>865 → 771</td><td>6750 → 6053</td></tr>
+<tr><td>GPU · Tensor · 混合</td><td>1159</td><td>279.09</td><td>286.18</td><td><b class="up">+2.54%</b></td><td>+2.14%</td><td>+2.95%</td><td>357 → 346</td><td>3279 → 3153</td></tr>
+</tbody></table></section>
+<aside>每次正式输出总数除以正式批次总耗时，然后对两轮吞吐取算术平均。正序是第 2 次对第 1 次，反序是第 3 次对第 4 次。完整前向包含提示输入，计算位置包含候选。原版和动态只在同一后端内核对输出。</aside>
+<section><table><thead><tr><th>执行路径</th><th>第 1–4 次 token/s</th><th>每步平均 ms</th><th>首字中位 ms</th><th>首字 P95 ms</th><th>间隔 P95 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>11.84 / 16.61 / 17.07 / 15.66</td><td>88.80 → 82.08</td><td>219.24 → 188.91</td><td>554.93 → 501.80</td><td>141.83 → 109.00</td></tr>
+<tr><td>CPU · VNNI · 混合</td><td>27.50 / 26.05 / 31.59 / 31.43</td><td>97.31 → 108.37</td><td>1,250.00 → 1,269.08</td><td>2,334.90 → 2,109.42</td><td>159.28 → 250.23</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>84.55 / 89.56 / 89.71 / 84.43</td><td>11.47 → 12.71</td><td>54.57 → 54.60</td><td>83.91 → 83.84</td><td>11.09 → 23.80</td></tr>
+<tr><td>GPU · Packed · 混合</td><td>156.18 / 156.04 / 155.94 / 156.28</td><td>14.54 → 15.75</td><td>220.48 → 219.84</td><td>675.44 → 679.63</td><td>23.70 → 24.43</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>120.80 / 134.47 / 134.57 / 115.89</td><td>11.33 → 11.17</td><td>15.22 → 15.14</td><td>20.19 → 17.13</td><td>11.87 → 11.24</td></tr>
+<tr><td>GPU · Tensor · 混合</td><td>279.56 / 285.53 / 286.84 / 278.62</td><td>11.63 → 11.70</td><td>42.51 → 42.91</td><td>74.30 → 69.51</td><td>11.89 → 11.99</td></tr>
+</tbody></table></section>
+<h2>01　补充复测</h2>
+<h3>CPU 同进程逐批交替</h3><aside>两个服务各保留自己的 KV。单路每四题交换先后顺序，混合每批交换。关闭额外的设备采样。逐条核对首次实测的 ID、前向、位置和预测决策。</aside>
+<section><table><thead><tr><th>CPU</th><th>原版 token/s</th><th>动态 token/s</th><th>变化</th><th>原版先跑</th><th>动态先跑</th><th>变快批数</th></tr></thead><tbody>
+<tr><td>单路</td><td>17.49</td><td>19.74</td><td><b class="up">+12.88%</b></td><td>+11.97%</td><td>+13.81%</td><td>26 / 32</td></tr>
+<tr><td>混合</td><td>35.88</td><td>39.58</td><td><b class="up">+10.32%</b></td><td>+9.26%</td><td>+11.55%</td><td>9 / 10</td></tr>
+</tbody></table></section>
+<h3>Packed 缩短候选链</h3><aside>观察到较长的单路间隔后在同一套题上复测。上下两档均与各自同轮基线对比。两档共用同一可执行文件。</aside>
+<section><table><thead><tr><th>配置</th><th>原版 → 动态 token/s</th><th>变化</th><th>间隔 P95 ms</th><th>前向</th><th>计算位置</th></tr></thead><tbody>
+<tr><td>单路 · 最多 7 步</td><td>84.49 → 89.63</td><td><b class="up">+6.09%</b></td><td>11.09 → 23.80</td><td>1215 → 1033</td><td>1768 → 2232</td></tr>
+<tr><td>混合 · 最多 7 步</td><td>156.23 → 155.99</td><td><b class="down">-0.15%</b></td><td>23.70 → 24.43</td><td>518 → 479</td><td>1743 → 1894</td></tr>
+<tr><td>单路 · 最多 3 步</td><td>84.48 → 93.75</td><td><b class="up">+10.97%</b></td><td>11.13 → 13.78</td><td>1215 → 1047</td><td>1768 → 1987</td></tr>
+<tr><td>混合 · 最多 3 步</td><td>156.50 → 158.74</td><td><b class="up">+1.43%</b></td><td>23.74 → 24.44</td><td>518 → 479</td><td>1743 → 1842</td></tr>
+</tbody></table></section>
+<aside><a href="cpu/paired.log">CPU 逐批记录</a>　<a href="packed3/results.json">Packed 三步结果</a>　以下章节均为首次对照。</aside>
+<h2>02　候选的成本与收益</h2>
+<section><table><thead><tr><th>执行路径</th><th>有候选 / 机会</th><th>首猜命中</th><th>通过 / 提议 token</th><th>新加位置</th><th>整轮接受净增</th><th>预测 ms</th><th>其中取向量 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>125 / 786</td><td>72</td><td>178 / 525</td><td>304</td><td>131</td><td>4.54</td><td>0.56</td></tr>
+<tr><td>CPU · VNNI · 混合</td><td>98 / 618</td><td>58</td><td>69 / 178</td><td>138</td><td>63</td><td>4.34</td><td>0.49</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>159 / 901</td><td>83</td><td>189 / 655</td><td>655</td><td>182</td><td>64.36</td><td>60.71</td></tr>
+<tr><td>GPU · Packed · 混合</td><td>114 / 648</td><td>61</td><td>72 / 223</td><td>223</td><td>71</td><td>35.30</td><td>33.08</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>114 / 713</td><td>65</td><td>165 / 534</td><td>61</td><td>94</td><td>46.61</td><td>44.03</td></tr>
+<tr><td>GPU · Tensor · 混合</td><td>99 / 572</td><td>54</td><td>60 / 171</td><td>3</td><td>31</td><td>31.85</td><td>29.79</td></tr>
+</tbody></table></section>
+<aside>预测计时覆盖取向量、CPU 查询和决策，CPU 在归一化前保留向量的拷贝计入整轮。Packed 原先在这些位置没有普通候选。新加位置只统计本次预测超过原链长度的部分。后续路径会改变，全程净增量和直接通过数可能不同。</aside>
+<section><table><thead><tr><th>实际提议长度</th><th>1</th><th>2</th><th>3</th><th>4–6</th><th>7</th><th>8–14</th><th>15</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>29</td><td>25</td><td>10</td><td>5</td><td>56</td><td>0</td><td>0</td></tr>
+<tr><td>CPU · VNNI · 混合</td><td>67</td><td>16</td><td>4</td><td>4</td><td>7</td><td>0</td><td>0</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>47</td><td>24</td><td>12</td><td>4</td><td>72</td><td>0</td><td>0</td></tr>
+<tr><td>GPU · Packed · 混合</td><td>80</td><td>11</td><td>10</td><td>0</td><td>13</td><td>0</td><td>0</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>31</td><td>21</td><td>7</td><td>2</td><td>45</td><td>3</td><td>5</td></tr>
+<tr><td>GPU · Tensor · 混合</td><td>74</td><td>8</td><td>9</td><td>1</td><td>7</td><td>0</td><td>0</td></tr>
+</tbody></table></section>
+<section><table><thead><tr><th>执行路径</th><th>节省前向</th><th>前向减少 / 增加批数</th><th>两轮都更快 / 更慢批数</th><th>配对重采样中间 95%</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>131</td><td>25 / 1</td><td>20 / 3</td><td>+16.69% 至 +34.39%</td></tr>
+<tr><td>CPU · VNNI · 混合</td><td>32</td><td>9 / 0</td><td>3 / 2</td><td>-6.81% 至 +2.35%</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>182</td><td>27 / 0</td><td>21 / 10</td><td>+2.63% 至 +10.15%</td></tr>
+<tr><td>GPU · Packed · 混合</td><td>39</td><td>8 / 0</td><td>4 / 6</td><td>-1.74% 至 +1.96%</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>94</td><td>21 / 4</td><td>21 / 6</td><td>+8.00% 至 +20.25%</td></tr>
+<tr><td>GPU · Tensor · 混合</td><td>11</td><td>6 / 2</td><td>6 / 3</td><td>-1.81% 至 +6.38%</td></tr>
+</tbody></table></section>
+<aside>同一题或同一并发批的两次时间取均值，再以题或批为单位配对重采样 10,000 次。仅反映题目构成的影响，无法消除机器速度变化。</aside><h2>03　不同并发与输入分组</h2>
+<section><table><thead><tr><th>混合批次 token/s</th><th>1 路</th><th>2 路</th><th>4 路</th><th>8 路</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 混合</td><td>15.04 → 15.54</td><td>18.15 → 18.36</td><td>28.80 → 28.12</td><td>42.08 → 39.48</td></tr>
+<tr><td>GPU · Packed · 混合</td><td>83.47 → 82.00</td><td>103.62 → 106.91</td><td>161.33 → 163.43</td><td>204.93 → 202.70</td></tr>
+<tr><td>GPU · Tensor · 混合</td><td>132.28 → 127.29</td><td>152.63 → 164.77</td><td>268.05 → 280.61</td><td>420.70 → 432.61</td></tr>
+</tbody></table></section>
+<details><summary>CPU · VNNI · 单路　首字和完成时间中位数</summary>
+<section><table><thead><tr><th>分组</th><th>题数</th><th>首字 ms</th><th>完成 ms</th></tr></thead><tbody>
+<tr><td>短问</td><td>8</td><td>139.75 → 121.46</td><td>3,310.13 → 1,573.84</td></tr>
+<tr><td>长问</td><td>8</td><td>308.97 → 241.64</td><td>2,543.84 → 2,033.64</td></tr>
+<tr><td>中等长度</td><td>8</td><td>239.21 → 212.57</td><td>2,987.02 → 2,378.33</td></tr>
+<tr><td>简答</td><td>8</td><td>218.18 → 163.38</td><td>1,818.78 → 1,884.00</td></tr>
+<tr><td>私有前缀命中</td><td>0</td><td>—</td><td>—</td></tr>
+<tr><td>无私有前缀命中</td><td>32</td><td>219.24 → 188.91</td><td>2,694.37 → 1,919.97</td></tr>
+<tr><td>额外重复</td><td>1</td><td>282.54 → 202.67</td><td>3,682.64 → 3,307.60</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>CPU · VNNI · 混合　首字和完成时间中位数</summary>
+<section><table><thead><tr><th>分组</th><th>题数</th><th>首字 ms</th><th>完成 ms</th></tr></thead><tbody>
+<tr><td>短问</td><td>8</td><td>942.19 → 1,132.31</td><td>4,709.71 → 4,641.80</td></tr>
+<tr><td>长问</td><td>8</td><td>1,518.48 → 1,484.54</td><td>3,628.48 → 3,899.19</td></tr>
+<tr><td>中等长度</td><td>8</td><td>1,280.44 → 1,266.85</td><td>4,895.66 → 5,137.35</td></tr>
+<tr><td>简答</td><td>8</td><td>921.65 → 1,231.67</td><td>2,958.69 → 3,105.08</td></tr>
+<tr><td>私有前缀命中</td><td>0</td><td>—</td><td>—</td></tr>
+<tr><td>无私有前缀命中</td><td>32</td><td>1,250.00 → 1,269.08</td><td>4,003.50 → 4,207.95</td></tr>
+<tr><td>额外重复</td><td>1</td><td>199.91 → 173.41</td><td>3,352.49 → 3,242.20</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>GPU · Packed · 单路　首字和完成时间中位数</summary>
+<section><table><thead><tr><th>分组</th><th>题数</th><th>首字 ms</th><th>完成 ms</th></tr></thead><tbody>
+<tr><td>短问</td><td>8</td><td>31.88 → 31.76</td><td>449.41 → 343.47</td></tr>
+<tr><td>长问</td><td>8</td><td>78.37 → 78.24</td><td>473.72 → 448.44</td></tr>
+<tr><td>中等长度</td><td>8</td><td>61.17 → 61.28</td><td>534.60 → 496.11</td></tr>
+<tr><td>简答</td><td>8</td><td>42.09 → 41.69</td><td>295.81 → 289.99</td></tr>
+<tr><td>私有前缀命中</td><td>0</td><td>—</td><td>—</td></tr>
+<tr><td>无私有前缀命中</td><td>32</td><td>54.57 → 54.60</td><td>423.84 → 383.66</td></tr>
+<tr><td>额外重复</td><td>1</td><td>66.37 → 66.48</td><td>610.13 → 645.02</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>GPU · Packed · 混合　首字和完成时间中位数</summary>
+<section><table><thead><tr><th>分组</th><th>题数</th><th>首字 ms</th><th>完成 ms</th></tr></thead><tbody>
+<tr><td>短问</td><td>8</td><td>163.80 → 163.33</td><td>823.20 → 821.58</td></tr>
+<tr><td>长问</td><td>8</td><td>448.44 → 448.00</td><td>858.90 → 884.42</td></tr>
+<tr><td>中等长度</td><td>8</td><td>336.95 → 336.37</td><td>962.12 → 959.45</td></tr>
+<tr><td>简答</td><td>8</td><td>214.37 → 214.03</td><td>622.54 → 631.96</td></tr>
+<tr><td>私有前缀命中</td><td>0</td><td>—</td><td>—</td></tr>
+<tr><td>无私有前缀命中</td><td>32</td><td>220.48 → 219.84</td><td>884.30 → 883.83</td></tr>
+<tr><td>额外重复</td><td>1</td><td>65.07 → 65.00</td><td>608.42 → 640.98</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>GPU · Tensor · 单路　首字和完成时间中位数</summary>
+<section><table><thead><tr><th>分组</th><th>题数</th><th>首字 ms</th><th>完成 ms</th></tr></thead><tbody>
+<tr><td>短问</td><td>8</td><td>11.56 → 11.48</td><td>343.55 → 215.27</td></tr>
+<tr><td>长问</td><td>8</td><td>16.18 → 15.65</td><td>268.26 → 255.78</td></tr>
+<tr><td>中等长度</td><td>8</td><td>15.42 → 15.39</td><td>312.54 → 309.26</td></tr>
+<tr><td>简答</td><td>8</td><td>12.40 → 11.80</td><td>204.75 → 204.96</td></tr>
+<tr><td>私有前缀命中</td><td>0</td><td>—</td><td>—</td></tr>
+<tr><td>无私有前缀命中</td><td>32</td><td>15.22 → 15.14</td><td>279.07 → 244.99</td></tr>
+<tr><td>额外重复</td><td>1</td><td>19.34 → 15.43</td><td>273.21 → 291.49</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>GPU · Tensor · 混合　首字和完成时间中位数</summary>
+<section><table><thead><tr><th>分组</th><th>题数</th><th>首字 ms</th><th>完成 ms</th></tr></thead><tbody>
+<tr><td>短问</td><td>8</td><td>34.09 → 34.14</td><td>450.71 → 434.36</td></tr>
+<tr><td>长问</td><td>8</td><td>48.68 → 49.05</td><td>358.17 → 319.13</td></tr>
+<tr><td>中等长度</td><td>8</td><td>42.51 → 42.91</td><td>441.94 → 435.45</td></tr>
+<tr><td>简答</td><td>8</td><td>34.08 → 34.14</td><td>251.84 → 252.79</td></tr>
+<tr><td>私有前缀命中</td><td>0</td><td>—</td><td>—</td></tr>
+<tr><td>无私有前缀命中</td><td>32</td><td>42.51 → 42.91</td><td>390.20 → 368.57</td></tr>
+<tr><td>额外重复</td><td>1</td><td>16.07 → 15.47</td><td>256.27 → 290.81</td></tr>
+</tbody></table></section>
+</details>
+<h2>04　资源与日志</h2>
+<section><table><thead><tr><th>后端</th><th>原始日志</th><th>墙钟秒</th><th>CPU 秒</th><th>私有 MiB</th><th>工作集 MiB</th><th>整卡 MiB</th><th>时钟 MHz</th><th>温度 °C</th></tr></thead><tbody>
+<tr><td>CPU · VNNI</td><td><a href="cpu/00-base.txt">00-base.txt</a></td><td>156.62</td><td>1,022.06</td><td>2,636.36</td><td>2,631.74</td><td><a href="cpu/00-base.csv">0</a></td><td>—</td><td>—</td></tr>
+<tr><td>CPU · VNNI</td><td><a href="cpu/01-adaptive.txt">01-adaptive.txt</a></td><td>133.33</td><td>940.34</td><td>2,637.28</td><td>2,632.30</td><td><a href="cpu/01-adaptive.csv">0</a></td><td>—</td><td>—</td></tr>
+<tr><td>CPU · VNNI</td><td><a href="cpu/02-adaptive.txt">02-adaptive.txt</a></td><td>120.43</td><td>893.69</td><td>2,637.33</td><td>2,632.29</td><td><a href="cpu/02-adaptive.csv">0</a></td><td>—</td><td>—</td></tr>
+<tr><td>CPU · VNNI</td><td><a href="cpu/03-base.txt">03-base.txt</a></td><td>125.95</td><td>916.08</td><td>2,636.36</td><td>2,631.48</td><td><a href="cpu/03-base.csv">0</a></td><td>—</td><td>—</td></tr>
+<tr><td>GPU · Packed</td><td><a href="packed/00-base.txt">00-base.txt</a></td><td>29.45</td><td>29.14</td><td>2,990.61</td><td>2,566.23</td><td><a href="packed/00-base.csv">2819</a></td><td>1882</td><td>60</td></tr>
+<tr><td>GPU · Packed</td><td><a href="packed/01-adaptive.txt">01-adaptive.txt</a></td><td>28.69</td><td>28.55</td><td>2,993.30</td><td>2,566.63</td><td><a href="packed/01-adaptive.csv">2819</a></td><td>1867</td><td>60</td></tr>
+<tr><td>GPU · Packed</td><td><a href="packed/02-adaptive.txt">02-adaptive.txt</a></td><td>28.44</td><td>28.20</td><td>2,993.89</td><td>2,566.37</td><td><a href="packed/02-adaptive.csv">2819</a></td><td>1845</td><td>60</td></tr>
+<tr><td>GPU · Packed</td><td><a href="packed/03-base.txt">03-base.txt</a></td><td>29.34</td><td>29.00</td><td>2,991.77</td><td>2,566.13</td><td><a href="packed/03-base.csv">2819</a></td><td>1893.5</td><td>61</td></tr>
+<tr><td>GPU · Tensor</td><td><a href="tensor/00-base.txt">00-base.txt</a></td><td>19.88</td><td>19.75</td><td>3,191.00</td><td>2,572.77</td><td><a href="tensor/00-base.csv">2997</a></td><td>1878.5</td><td>60</td></tr>
+<tr><td>GPU · Tensor</td><td><a href="tensor/01-adaptive.txt">01-adaptive.txt</a></td><td>19.02</td><td>18.72</td><td>3,193.80</td><td>2,575.32</td><td><a href="tensor/01-adaptive.csv">2997</a></td><td>1860</td><td>59</td></tr>
+<tr><td>GPU · Tensor</td><td><a href="tensor/02-adaptive.txt">02-adaptive.txt</a></td><td>19.24</td><td>18.95</td><td>3,187.43</td><td>2,575.26</td><td><a href="tensor/02-adaptive.csv">2997</a></td><td>1886</td><td>59</td></tr>
+<tr><td>GPU · Tensor</td><td><a href="tensor/03-base.txt">03-base.txt</a></td><td>22.29</td><td>21.67</td><td>3,203.66</td><td>2,572.73</td><td><a href="tensor/03-base.csv">2997</a></td><td>1860</td><td>60</td></tr>
+</tbody></table></section>
+<aside>时间和内存含初始化，点击整卡峰值可看采样。CPU 路径的整卡数据只作背景。频率中位数和温度最大值取显存大于 2,000 MiB 且功率大于 40 W 的样本，峰值可能漏采。</aside><h2>05　逐题单路结果</h2><aside>按后端展示原输出，达到输出上限的回答可能不完整。首次输出行为以日志为准。</aside>
+<details><summary>0　聊聊月食？</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>16</td><td>limit</td><td>14 → 12</td><td>3</td><td>1,393.48 → 969.84</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>16</td><td>limit</td><td>17 → 13</td><td>4</td><td>190.98 → 189.11</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>16</td><td>limit</td><td>12 → 12</td><td>3</td><td>129.98 → 130.24</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>当然可以！月食是一个非常迷人且富有科学美感的天文现象，</article>
+<small>GPU · Packed</small><article>当然可以！聊一聊月食，是个既有趣又充满科学美感</article>
+<small>GPU · Tensor</small><article>当然可以！月食是一个非常迷人且富有科学美感的天文现象，</article>
+</details>
+<details><summary>1　今天的小组任务是向交换生介绍中秋节，包括一种习俗及其寓意，请尽量精炼。</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>49</td><td>eos</td><td>42 → 41</td><td>1</td><td>4,246.69 → 3,649.35</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>50</td><td>eos</td><td>54 → 53</td><td>1</td><td>618.08 → 652.41</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>32</td><td>eos</td><td>23 → 26</td><td>1</td><td>259.05 → 292.52</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>中秋节是中国传统节日，象征团圆。  
+习俗：赏月、吃月饼。  
+寓意：家人团聚，表达对团圆与和谐的向往。  
+（共60字，简洁清晰，适合交换生快速理解。）</article>
+<small>GPU · Packed</small><article>中秋节是中国传统节日，象征团圆。  
+习俗：赏月、吃月饼。  
+寓意：家人团聚，表达对团圆与和谐的向往。  
+（共60字，精炼清晰，适合交换生快速理解。）</article>
+<small>GPU · Tensor</small><article>中秋节是中国传统节日，象征团圆。  
+习俗：赏月、吃月饼。  
+寓意：家人团聚，表达对团圆与和谐的向往。</article>
+</details>
+<details><summary>2　How might a notebook help a student? Be concise.</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>20</td><td>eos</td><td>18 → 15</td><td>3</td><td>1,660.98 → 1,092.81</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>20</td><td>eos</td><td>22 → 19</td><td>3</td><td>257.68 → 245.20</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>20</td><td>eos</td><td>16 → 13</td><td>3</td><td>175.04 → 143.41</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>A notebook helps a student organize notes, review material, and track progress, improving focus and retention.</article>
+<small>GPU · Packed</small><article>A notebook helps a student organize notes, review material, and track progress, improving focus and retention.</article>
+<small>GPU · Tensor</small><article>A notebook helps a student organize notes, review material, and track progress, improving focus and retention.</article>
+</details>
+<details><summary>3　打包寄送玻璃杯，比较两种包装方法和成本，好吗？</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>48</td><td>limit</td><td>33 → 29</td><td>5</td><td>2,843.46 → 2,339.46</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>48</td><td>limit</td><td>45 → 40</td><td>6</td><td>518.23 → 524.77</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>48</td><td>limit</td><td>26 → 29</td><td>5</td><td>289.17 → 324.80</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>当然好！打包寄送玻璃杯时，选择合适的包装方法不仅关系到玻璃杯的安全性，还直接影响运输成本和整体用户体验。比较两种包装方法和成本，是优化物流效率、降低损耗、提升客户满意度</article>
+<small>GPU · Packed</small><article>当然好！打包寄送玻璃杯时，选择合适的包装方法不仅关系到玻璃杯的安全性，还直接影响运输成本和整体用户体验。比较两种包装方法和成本，是优化物流效率、降低损耗、提升客户满意度</article>
+<small>GPU · Tensor</small><article>当然好！打包寄送玻璃杯时，选择合适的包装方法不仅关系到玻璃杯的安全性，还直接影响运输成本和客户满意度。比较两种包装方法和成本，是优化物流效率、降低损耗、提升利润的重要</article>
+</details>
+<details><summary>4　聊聊路由器？</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>16</td><td>limit</td><td>13 → 13</td><td>2</td><td>1,065.83 → 888.03</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>16</td><td>limit</td><td>16 → 14</td><td>2</td><td>180.78 → 175.34</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>16</td><td>limit</td><td>10 → 13</td><td>2</td><td>107.10 → 143.04</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>当然可以！聊聊路由器，是个很有趣的话题 😊
+
+路由器（Router</article>
+<small>GPU · Packed</small><article>当然可以！聊聊路由器，是个很有趣的话题 😊
+
+路由器（Router</article>
+<small>GPU · Tensor</small><article>当然可以！聊聊路由器，是个很有趣的话题 😊
+
+路由器（Router</article>
+</details>
+<details><summary>5　今天的小组任务是合租公寓想省电，给出两条合理使用冰箱的建议，请尽量精炼。</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>40</td><td>eos</td><td>33 → 28</td><td>8</td><td>2,563.81 → 2,419.59</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>40</td><td>eos</td><td>44 → 35</td><td>9</td><td>512.91 → 501.88</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>40</td><td>eos</td><td>33 → 27</td><td>6</td><td>370.48 → 306.19</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>1. 食物分装密封，减少冰箱内空气流通，降低冷量损耗。  
+2. 避免频繁开门，缩短开门时间，减少冷气流失。</article>
+<small>GPU · Packed</small><article>1. 食物分装密封，减少冰箱内空气流通，降低冷量损耗。  
+2. 避免频繁开门，缩短开门时间，减少冷气流失。</article>
+<small>GPU · Tensor</small><article>1. 食物分装密封，减少冰箱内空气流通，降低冷量损耗。  
+2. 避免频繁开门，缩短开门时间，减少冷气流失。</article>
+</details>
+<details><summary>6　以沙漏为线索写一个有反转的微型故事，请简答。</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>16</td><td>limit</td><td>14 → 14</td><td>0</td><td>1,132.57 → 1,347.22</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>16</td><td>limit</td><td>18 → 18</td><td>0</td><td>221.22 → 225.52</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>16</td><td>limit</td><td>12 → 12</td><td>0</td><td>136.77 → 136.04</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>沙漏倒置，细沙如雨倾落。  
+老钟表</article>
+<small>GPU · Packed</small><article>沙漏倒置，细沙如雨倾落。  
+老钟表</article>
+<small>GPU · Tensor</small><article>沙漏倒置，细沙如雨倾落。  
+老钟表</article>
+</details>
+<details><summary>7　Explain noise in one sentence. Answer in Chinese.</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>17</td><td>eos</td><td>16 → 16</td><td>0</td><td>1,480.81 → 1,899.51</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>17</td><td>eos</td><td>19 → 19</td><td>0</td><td>225.80 → 227.50</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>17</td><td>eos</td><td>16 → 16</td><td>0</td><td>174.73 → 175.28</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>噪声是指不需要的声音，会干扰听觉，影响人的身心健康和环境质量。</article>
+<small>GPU · Packed</small><article>噪声是指不需要的声音，会干扰听觉，影响人的正常生活和工作。</article>
+<small>GPU · Tensor</small><article>噪声是指不需要的声音，会干扰听觉，影响人的身心健康和环境质量。</article>
+</details>
+<details><summary>8　How do I grow mint? Be concise.</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>16</td><td>limit</td><td>14 → 12</td><td>1</td><td>1,156.29 → 881.40</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>16</td><td>limit</td><td>17 → 16</td><td>1</td><td>200.15 → 191.67</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>16</td><td>limit</td><td>15 → 13</td><td>1</td><td>164.67 → 143.22</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>1. Choose a sunny spot (6–8 hours of sunlight daily).  
+</article>
+<small>GPU · Packed</small><article>1. Choose a sunny spot (6–8 hours of sunlight daily).  
+</article>
+<small>GPU · Tensor</small><article>1. Choose a sunny spot (6–8 hours of sunlight daily).  
+</article>
+</details>
+<details><summary>9　白平衡是啥？</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>48</td><td>limit</td><td>45 → 41</td><td>2</td><td>3,436.59 → 3,020.32</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>48</td><td>limit</td><td>49 → 47</td><td>2</td><td>537.20 → 565.87</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>48</td><td>limit</td><td>36 → 36</td><td>1</td><td>394.66 → 396.55</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>“白平衡”（White Balance）是摄影和图像处理中的一个术语，指的是**调整图像中颜色的准确性，使白色在照片中看起来真正是白色**，而不是偏红、偏蓝或其他颜色。
+
+---
+
+###</article>
+<small>GPU · Packed</small><article>“白平衡”（White Balance）是摄影和图像处理中的一个术语，指的是**调整图像中颜色的准确性，使白色在照片中看起来真正是白色**，而不是偏红、偏蓝或其他颜色。
+
+---
+
+###</article>
+<small>GPU · Tensor</small><article>“白平衡”（White Balance）是摄影和图像处理中的一个术语，指的是**调整图像中颜色的准确性，使白色在照片中看起来真正是白色**，而不是偏红、偏绿、偏蓝等。
+
+</article>
+</details>
+<details><summary>10　Suggest a rule for a car park. Answer in Chinese.</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>26</td><td>eos</td><td>25 → 25</td><td>0</td><td>1,870.04 → 2,220.65</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>26</td><td>eos</td><td>29 → 29</td><td>0</td><td>333.95 → 334.79</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>26</td><td>eos</td><td>21 → 21</td><td>0</td><td>234.46 → 234.64</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>停车场规则：车辆必须按规定车位停放，禁止占用消防通道和紧急出口，违者将被罚款并记录。</article>
+<small>GPU · Packed</small><article>停车场规则：车辆必须按规定车位停放，禁止占用消防通道和紧急出口，违者将被罚款并记录。</article>
+<small>GPU · Tensor</small><article>停车场规则：车辆必须按规定车位停放，禁止占用消防通道和紧急出口，违者将被罚款并记录。</article>
+</details>
+<details><summary>11　义卖会有啥特点？</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>64</td><td>limit</td><td>53 → 47</td><td>8</td><td>4,346.16 → 3,951.31</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>64</td><td>limit</td><td>65 → 57</td><td>8</td><td>721.69 → 653.48</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>64</td><td>limit</td><td>42 → 40</td><td>7</td><td>461.45 → 441.99</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>义卖会具有以下几个显著特点：
+
+1. **公益性质**  
+义卖会的核心目的是为公益事业筹集资金，例如帮助贫困群体、支持教育、环保、灾害救援、残疾人援助等社会公益项目。所有收入通常会直接用于相关公益目标。
+
+2. **自愿参与、共同奉献</article>
+<small>GPU · Packed</small><article>义卖会是一种以公益为目的的活动，通常通过出售物品或服务来筹集资金，用于支持特定的公益项目或帮助有需要的人群。义卖会具有以下几个显著特点：
+
+1. **公益性质**  
+   义卖会的核心目的是为社会公益事业筹款，如帮助</article>
+<small>GPU · Tensor</small><article>义卖会具有以下几个显著特点：
+
+1. **公益性质**  
+义卖会的核心目的是为公益事业筹集资金，例如帮助贫困群体、支持教育、环保、灾害救援、残疾人援助等社会公益项目。所有收入通常会直接用于相关公益目标。
+
+2. **自愿参与、人人可</article>
+</details>
+<details><summary>12　晚饭后有九十分钟，帮我安排整理和两次休息。最后附一句简短的总结。</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>32</td><td>limit</td><td>24 → 17</td><td>6</td><td>2,302.77 → 1,259.12</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>32</td><td>limit</td><td>35 → 29</td><td>6</td><td>413.15 → 395.00</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>32</td><td>limit</td><td>23 → 16</td><td>6</td><td>256.85 → 180.75</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>当然可以，以下是为你精心安排的九十分钟晚饭后时间表，包含整理、两次休息，节奏合理、轻松高效：
+
+---
+
+**晚饭后9</article>
+<small>GPU · Packed</small><article>当然可以，以下是为你精心安排的九十分钟晚饭后时间表，包含整理、两次休息，节奏合理、轻松高效：
+
+---
+
+**晚饭后9</article>
+<small>GPU · Tensor</small><article>当然可以，以下是为你精心安排的九十分钟晚饭后时间表，包含整理、两次休息，节奏合理、轻松高效：
+
+---
+
+**晚饭后9</article>
+</details>
+<details><summary>13　给第一次接触刺绣的游客写展签，配一个提问，好吗？</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>64</td><td>limit</td><td>50 → 42</td><td>11</td><td>3,988.57 → 3,279.99</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>64</td><td>limit</td><td>63 → 50</td><td>13</td><td>722.43 → 673.99</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>64</td><td>limit</td><td>44 → 35</td><td>8</td><td>493.12 → 395.56</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>当然可以！以下是一份专为第一次接触刺绣的游客设计的展签文案，语言亲切、易懂，搭配一个启发性的问题，帮助游客产生兴趣与思考：
+
+---
+
+🌸 **初识刺绣：针尖上的时光** 🌸
+
+你是否想过，一针一线，</article>
+<small>GPU · Packed</small><article>当然可以！以下是一份专为第一次接触刺绣的游客设计的展签文案，语言亲切、易懂，搭配一个启发性的问题，帮助游客产生兴趣与思考：
+
+---
+
+🌸 **初识刺绣：针尖上的时光** 🌸
+
+你是否想过，一针一线，</article>
+<small>GPU · Tensor</small><article>当然可以！以下是一份专为第一次接触刺绣的游客设计的展签文案，语言亲切、易懂，搭配一个启发性的问题，帮助游客产生兴趣与思考：
+
+---
+
+🌸 **初识刺绣：针尖上的时光** 🌸
+
+你是否想过，一针一线，</article>
+</details>
+<details><summary>14　给初学者设计一道英语动词填空题，附答案。请先说结论，再说理由。</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>16</td><td>limit</td><td>16 → 11</td><td>4</td><td>1,310.13 → 1,220.84</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>16</td><td>limit</td><td>19 → 15</td><td>4</td><td>241.14 → 211.35</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>16</td><td>limit</td><td>15 → 11</td><td>4</td><td>168.20 → 128.36</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>**结论：**  
+题目：Fill in the blanks with the correct form of</article>
+<small>GPU · Packed</small><article>**结论：**  
+题目：Fill in the blanks with the correct form of</article>
+<small>GPU · Tensor</small><article>**结论：**  
+题目：Fill in the blanks with the correct form of</article>
+</details>
+<details><summary>15　只用一口锅，怎么用豆腐给两人做一份晚餐，请简答。</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>48</td><td>limit</td><td>39 → 32</td><td>13</td><td>3,556.67 → 2,936.57</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>48</td><td>limit</td><td>50 → 35</td><td>15</td><td>574.40 → 467.46</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>48</td><td>limit</td><td>33 → 26</td><td>13</td><td>367.32 → 293.73</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>用一口锅做豆腐晚餐，给两人吃，可以这样做：
+
+**做法：豆腐炒青菜（或炒肉）**
+
+1. 豆腐切块，焯水去豆腥，捞出备用。  
+2</article>
+<small>GPU · Packed</small><article>用一口锅做豆腐晚餐，给两人吃，可以这样做：
+
+**做法：豆腐炒青菜（或炒肉）**
+
+1. 豆腐切块，焯水去豆腥，捞出备用。  
+2</article>
+<small>GPU · Tensor</small><article>用一口锅做豆腐晚餐，给两人吃，可以这样做：
+
+**做法：豆腐炒青菜（或炒肉）**
+
+1. 豆腐切块，焯水去豆腥，捞出备用。  
+2</article>
+</details>
+<details><summary>16　衣柜是啥？</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>16</td><td>limit</td><td>16 → 11</td><td>4</td><td>1,314.34 → 961.66</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>16</td><td>limit</td><td>17 → 13</td><td>4</td><td>190.64 → 183.16</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>16</td><td>limit</td><td>13 → 12</td><td>0</td><td>141.38 → 130.21</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>“衣柜”是一种常见的家具，主要用于存放衣物，比如衣服、裤子、</article>
+<small>GPU · Packed</small><article>“衣柜”是一种常见的家具，主要用于存放衣物，比如衣服、裤子、</article>
+<small>GPU · Tensor</small><article>“衣柜”是一种常见的家具，主要用于存放衣物，比如衣服、裤子、</article>
+</details>
+<details><summary>17　为一百份食谱设计分类法，演示一次查找，按条列出。</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>48</td><td>limit</td><td>37 → 32</td><td>7</td><td>3,130.59 → 2,448.76</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>48</td><td>limit</td><td>47 → 44</td><td>4</td><td>550.98 → 559.88</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>48</td><td>limit</td><td>30 → 32</td><td>4</td><td>335.91 → 358.39</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>为一百份食谱设计一个分类法，并演示一次查找过程，我们可以采用**层级分类法（Hierarchical Classification）**，结合**可操作性、逻辑性与用户友好性**，使查找过程清晰、高效</article>
+<small>GPU · Packed</small><article>为一百份食谱设计一个分类法，目的是实现高效、清晰、可扩展的查找与管理。以下是一个结构化、逻辑性强的分类法设计，结合了食谱的常见属性（如食材、地域、</article>
+<small>GPU · Tensor</small><article>为一百份食谱设计一个分类法，目的是实现高效、清晰、可扩展的查找与管理。以下是一个结构化、逻辑性强的分类法设计，结合了食谱的常见属性（如食材、地域、</article>
+</details>
+<details><summary>18　考虑样本 2,3,3,4,98，求众数并解释含义。语言自然，不使用术语。</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>32</td><td>limit</td><td>24 → 19</td><td>12</td><td>2,340.57 → 1,676.01</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>32</td><td>limit</td><td>36 → 24</td><td>12</td><td>434.53 → 333.26</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>32</td><td>limit</td><td>24 → 19</td><td>12</td><td>277.47 → 219.04</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>我们来看这个数据：2, 3, 3, 4, 98。
+
+先看看每个数字出现了几次：
+
+- 2 出</article>
+<small>GPU · Packed</small><article>我们来看这个数据：2, 3, 3, 4, 98。
+
+先看看每个数字出现了几次：
+
+- 2 出</article>
+<small>GPU · Tensor</small><article>我们来看这个数据：2, 3, 3, 4, 98。
+
+先看看每个数字出现了几次：
+
+- 2 出</article>
+</details>
+<details><summary>19　How do you measure humidity?</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>64</td><td>limit</td><td>59 → 46</td><td>13</td><td>4,572.54 → 3,318.39</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>64</td><td>limit</td><td>65 → 52</td><td>13</td><td>714.77 → 601.21</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>64</td><td>limit</td><td>53 → 45</td><td>13</td><td>582.98 → 495.46</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>Humidity is measured using a device called a **hygrometer**. There are several types of hygrometers, each using different principles to determine the amount of moisture in the air. Here are the most common methods:
+
+### 1. **Psychrometric Method (Psychrometer)**
+- Uses two therm</article>
+<small>GPU · Packed</small><article>Humidity is measured using a device called a **hygrometer**. There are several types of hygrometers, each using different principles to determine the amount of moisture in the air. Here are the most common methods:
+
+### 1. **Psychrometric Method (Psychrometer)**
+- Uses two therm</article>
+<small>GPU · Tensor</small><article>Humidity is measured using a device called a **hygrometer**. There are several types of hygrometers, each using different principles to determine the amount of moisture in the air. Here are the most common methods:
+
+### 1. **Psychrometric Method (Psychrometer)**
+- Uses two therm</article>
+</details>
+<details><summary>20　我在整理一份入门指南，比较木星和地球的两个差异，给天文社做科普，请尽量精炼。</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>16</td><td>limit</td><td>13 → 12</td><td>3</td><td>1,376.84 → 981.13</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>16</td><td>limit</td><td>19 → 16</td><td>3</td><td>245.36 → 255.83</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>16</td><td>limit</td><td>13 → 9</td><td>2</td><td>147.92 → 105.24</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>当然可以，以下是精炼、易懂的两个关键差异，适合天文</article>
+<small>GPU · Packed</small><article>当然可以，以下是精炼、易懂的两个木星与地球的关键</article>
+<small>GPU · Tensor</small><article>当然可以，以下是精炼、易懂的两个木星与地球的关键</article>
+</details>
+<details><summary>21　咋理解骑行？</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>48</td><td>limit</td><td>42 → 24</td><td>21</td><td>3,536.34 → 1,763.17</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>48</td><td>limit</td><td>49 → 28</td><td>21</td><td>538.79 → 413.82</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>48</td><td>limit</td><td>38 → 23</td><td>22</td><td>418.63 → 255.35</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>“骑行”这个词可以从多个角度来理解，具体取决于语境。以下是几种常见且准确的理解方式：
+
+---
+
+### 1. **字面意思：骑自行车**
+这是“骑行”最常见、最基础的含义。
+
+</article>
+<small>GPU · Packed</small><article>“骑行”这个词可以从多个角度来理解，具体取决于语境。以下是几种常见且准确的理解方式：
+
+---
+
+### 1. **字面意思：骑自行车**
+这是“骑行”最常见、最基础的含义。
+
+</article>
+<small>GPU · Tensor</small><article>“骑行”这个词可以从多个角度来理解，具体取决于语境。以下是几种常见且准确的理解方式：
+
+---
+
+### 1. **字面意思：骑自行车**
+这是“骑行”最常见、最基础的含义。
+
+</article>
+</details>
+<details><summary>22　How could we reuse books? Be concise.</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>32</td><td>limit</td><td>28 → 28</td><td>0</td><td>2,777.39 → 1,868.51</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>32</td><td>limit</td><td>33 → 33</td><td>0</td><td>371.51 → 372.32</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>32</td><td>limit</td><td>30 → 30</td><td>0</td><td>332.44 → 328.53</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>Reuse books by donating, selling, lending, or repurposing them (e.g., for art, storage). Promote digital access to reduce physical waste.</article>
+<small>GPU · Packed</small><article>Reuse books by donating, selling, lending, or repurposing them (e.g., for art, storage). Promote digital access to reduce physical waste.</article>
+<small>GPU · Tensor</small><article>Reuse books by donating, selling, lending, or repurposing them (e.g., for art, storage). Promote digital access to reduce physical waste.</article>
+</details>
+<details><summary>23　判断柱状图能否展示逐月销量趋势，并推荐替代图表。</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>64</td><td>limit</td><td>51 → 50</td><td>1</td><td>4,231.07 → 3,778.69</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>64</td><td>limit</td><td>64 → 60</td><td>5</td><td>727.50 → 735.71</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>64</td><td>limit</td><td>47 → 44</td><td>1</td><td>539.51 → 492.20</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>柱状图**可以**展示逐月销量趋势，但存在一定的局限性，需结合具体场景判断是否合适。
+
+---
+
+### ✅ 柱状图展示逐月销量趋势的可行性：
+
+- **优点**：
+  - 可以清晰地比较不同月份的销量数值。
+  -</article>
+<small>GPU · Packed</small><article>柱状图**可以**展示逐月销量趋势，但存在一定的局限性，需结合具体场景判断是否合适。
+
+---
+
+### ✅ 柱状图展示逐月销量趋势的可行性：
+
+- **优点**：
+  - 可以清晰地比较不同月份的销量数值。
+  -</article>
+<small>GPU · Tensor</small><article>柱状图**可以**展示逐月销量趋势，但存在一定的局限性，需结合具体场景判断是否合适。
+
+---
+
+### ✅ 柱状图展示逐月销量趋势的可行性：
+
+- **优点**：
+  - 可以清晰地比较不同月份的销量数值。
+  -</article>
+</details>
+<details><summary>24　给阅读小组设计两道关于诗歌写法的讨论题。</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>32</td><td>limit</td><td>22 → 20</td><td>3</td><td>1,925.87 → 1,722.42</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>32</td><td>limit</td><td>29 → 26</td><td>3</td><td>343.32 → 317.53</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>32</td><td>limit</td><td>20 → 18</td><td>3</td><td>234.43 → 202.50</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>当然可以。以下是为阅读小组设计的两道关于诗歌写法的讨论题，旨在激发成员对诗歌语言、结构与意象的深入</article>
+<small>GPU · Packed</small><article>当然可以。以下是为阅读小组设计的两道关于诗歌写法的讨论题，旨在激发成员对诗歌语言、结构与意象的深入</article>
+<small>GPU · Tensor</small><article>当然可以。以下是为阅读小组设计的两道关于诗歌写法的讨论题，旨在激发成员对诗歌语言、结构与意象的深入</article>
+</details>
+<details><summary>25　邮箱是啥？</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>64</td><td>limit</td><td>51 → 53</td><td>6</td><td>4,055.81 → 4,070.14</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>64</td><td>limit</td><td>65 → 56</td><td>9</td><td>710.47 → 688.32</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>64</td><td>limit</td><td>50 → 47</td><td>7</td><td>580.86 → 517.74</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>“邮箱”这个词在不同语境下有不同的意思，常见的有以下几种：
+
+---
+
+### 1. **电子邮件邮箱（Email 邮箱）**
+这是最常见、最普遍的含义。
+
+- **定义**：邮箱是用于接收和发送电子邮件的账户或服务，比如你注册的“</article>
+<small>GPU · Packed</small><article>“邮箱”这个词在不同语境下有不同的意思，常见的有以下几种：
+
+---
+
+### 1. **电子邮件邮箱（Email 邮箱）**
+这是最常见、最普遍的含义。
+
+- **定义**：邮箱是用于接收和发送电子邮件的账户或服务，比如你注册的“</article>
+<small>GPU · Tensor</small><article>“邮箱”这个词在不同语境下有不同的意思，常见的有以下几种：
+
+---
+
+### 1. **电子邮件邮箱（Email 邮箱）**
+这是最常见、最普遍的理解。
+
+- **定义**：邮箱是用于接收和发送电子邮件的账户，比如你注册的“网易邮箱”</article>
+</details>
+<details><summary>26　Explain the basics of skating. Answer in Chinese.</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>16</td><td>limit</td><td>13 → 7</td><td>8</td><td>1,433.98 → 873.94</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>16</td><td>limit</td><td>17 → 9</td><td>8</td><td>203.75 → 140.12</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>16</td><td>limit</td><td>11 → 7</td><td>8</td><td>127.74 → 76.78</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>滑冰的基本知识：
+
+1. **正确的姿势**：  
+滑冰时</article>
+<small>GPU · Packed</small><article>滑冰的基本知识：
+
+1. **正确的姿势**：  
+滑冰时</article>
+<small>GPU · Tensor</small><article>滑冰的基本知识：
+
+1. **正确的姿势**：  
+滑冰时</article>
+</details>
+<details><summary>27　今天的小组任务是用纸牌讲解概率，再给一道检验理解的练习，请尽量精炼。</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>48</td><td>limit</td><td>41 → 38</td><td>6</td><td>4,091.71 → 2,868.87</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>48</td><td>limit</td><td>50 → 45</td><td>6</td><td>581.64 → 574.05</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>48</td><td>limit</td><td>36 → 30</td><td>6</td><td>431.83 → 350.00</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>**纸牌概率讲解（精炼版）**
+
+1. **基本设定**：  
+一副52张牌，随机抽一张。  
+- 每种花色13张（黑桃、红桃、梅花</article>
+<small>GPU · Packed</small><article>**纸牌讲解概率（精炼版）**
+
+1. **情境**：从一副52张牌中随机抽一张。  
+2. **概率计算**：  
+   - 某种牌（如红桃</article>
+<small>GPU · Tensor</small><article>**纸牌概率讲解（精炼版）**
+
+1. **基本设定**：  
+一副52张牌，随机抽一张。  
+- 每种花色13张（黑桃、红桃、梅花</article>
+</details>
+<details><summary>28　聊聊重复发货？</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>32</td><td>limit</td><td>29 → 17</td><td>15</td><td>3,200.43 → 1,384.52</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>32</td><td>limit</td><td>33 → 18</td><td>15</td><td>361.61 → 273.13</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>32</td><td>limit</td><td>25 → 16</td><td>15</td><td>292.44 → 175.19</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>当然可以！“重复发货”是一个在电商、物流和供应链管理中常见的问题，它指的是同一个订单或商品被多次发出，导致客户收到</article>
+<small>GPU · Packed</small><article>当然可以！“重复发货”是一个在电商、物流和供应链管理中常见的问题，它指的是同一个订单或商品被多次发出，导致客户收到</article>
+<small>GPU · Tensor</small><article>当然可以！“重复发货”是一个在电商、物流和供应链管理中常见的问题，它指的是同一个订单或商品被多次发出，导致客户收到</article>
+</details>
+<details><summary>29　游客第一次到陌生城市，介绍共享单车出行的利弊。最后附一句简短的总结。</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>64</td><td>limit</td><td>55 → 55</td><td>0</td><td>6,245.71 → 4,776.16</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>64</td><td>limit</td><td>67 → 67</td><td>0</td><td>764.30 → 780.09</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>64</td><td>limit</td><td>54 → 54</td><td>0</td><td>649.96 → 605.04</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>共享单车为游客在陌生城市出行提供了极大的便利：首先，它无需提前规划复杂的交通路线，只需在路边扫码即可使用，特别适合短途出行或临时前往景点；其次，使用灵活、成本低，避免了打车或公交等待的烦恼，尤其适合初次到访、对城市</article>
+<small>GPU · Packed</small><article>共享单车为游客在陌生城市出行提供了便利：一方面，它操作简单、成本低廉，无需租车或打车，尤其适合短途出行和探索小巷、景点周边；骑行还能锻炼身体，感受城市风貌，增强互动体验。然而，也存在一些弊端：车辆分布不均，可能</article>
+<small>GPU · Tensor</small><article>共享单车为游客在陌生城市出行提供了便利：一方面，它无需提前规划复杂的交通路线，只需扫码即可骑行，灵活便捷，尤其适合短途出行和探索小巷、景点周边；价格通常低廉，减轻了交通成本负担。此外，共享单车分布广泛，有助于减少对出租车和打车</article>
+</details>
+<details><summary>30　用 Python 演示递归，写出输入和预期输出，按条列出。</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>16</td><td>limit</td><td>9 → 6</td><td>9</td><td>921.57 → 693.37</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>16</td><td>limit</td><td>14 → 8</td><td>9</td><td>189.98 → 150.94</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>16</td><td>limit</td><td>8 → 6</td><td>9</td><td>100.52 → 72.75</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>当然可以！下面是一个用 Python 演示递归的清晰示</article>
+<small>GPU · Packed</small><article>当然可以！下面是一个用 Python 演示递归的清晰示</article>
+<small>GPU · Tensor</small><article>当然可以！下面是一个用 Python 演示递归的清晰示</article>
+</details>
+<details><summary>31　Ask an interview question about teamwork.</summary>
+<section><table><thead><tr><th>路径</th><th>token</th><th>停止</th><th>完整前向</th><th>直接验证通过</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>CPU · VNNI · 单路</td><td>48</td><td>limit</td><td>43 → 38</td><td>3</td><td>3,690.06 → 3,285.27</td></tr>
+<tr><td>GPU · Packed · 单路</td><td>48</td><td>limit</td><td>48 → 45</td><td>3</td><td>532.31 → 516.59</td></tr>
+<tr><td>GPU · Tensor · 单路</td><td>48</td><td>limit</td><td>36 → 33</td><td>3</td><td>420.84 → 364.93</td></tr>
+</tbody></table></section>
+<small>CPU · VNNI</small><article>Sure! Here's a thoughtful and insightful interview question about teamwork:
+
+"Can you describe a situation where you had to collaborate with a team that had conflicting personalities or working styles? How did you navigate the differences to achieve a successful outcome?" 
+
+</article>
+<small>GPU · Packed</small><article>Sure! Here's a thoughtful and insightful interview question about teamwork:
+
+"Can you describe a situation where you had to collaborate with a team that had conflicting personalities or working styles? How did you navigate the differences to achieve a successful outcome?" 
+
+</article>
+<small>GPU · Tensor</small><article>Sure! Here's a thoughtful and insightful interview question about teamwork:
+
+"Can you describe a situation where you had to collaborate with a team that had conflicting personalities or working styles? How did you navigate the differences to achieve a successful outcome?" 
+
+</article>
+</details>
+</html>

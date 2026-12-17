@@ -1,0 +1,30 @@
+const fs=require('node:fs'),assert=require('node:assert/strict'),cp=require('node:child_process'),crypto=require('node:crypto'),path=require('node:path');
+const from='output/cpu-load/',dest='output/cpu-main-replay/';
+const sha=f=>crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+const orig='docs/benchmark/inference-sets/records/0018-cpu-load/';
+const manifest=fs.readFileSync(orig+'sha256.txt','utf8').trim().split(/\r?\n/).map(l=>l.split('  '));
+assert.equal(sha(orig+'frozen.txt'),manifest.find(a=>a[1]===orig+'frozen.txt')[0]);
+const git=(...args)=>cp.execFileSync('git',args);
+const base='d05af3d';
+const driver=git('show',base+':aios-inference/examples/report.rs');
+const results=git('show',base+':docs/benchmark/results.json');
+assert.deepEqual(results,fs.readFileSync('docs/benchmark/results.json'));
+fs.mkdirSync(dest);
+for(const line of fs.readFileSync(orig+'frozen.txt','utf8').trim().split(/\r?\n/)){
+ const [h,f]=line.split('  ');
+ if(!f.startsWith(from+'bench-src/')&&![from+'heads.bin',from+'tails.bin'].includes(f))continue;
+ assert.equal(h,sha(f)); const dst=f.replace(from,dest);fs.mkdirSync(path.dirname(dst),{recursive:true});fs.copyFileSync(f,dst);
+}
+const norm=b=>b.toString().replaceAll('\r\n','\n');
+let s=norm(driver);assert.equal(s,norm(fs.readFileSync(dest+'bench-src/examples/report.rs')));
+const change=(a,b)=>{assert.equal(s.split(a).length,2,a);s=s.replace(a,b);};
+change('let mut state = server_state();','aios_inference::look::init();\n    aios_inference::look::switch(true);\n    let mut state = aios_inference::host::allocate_state::<8192>();');
+change('Runtime, server_state','Runtime');
+change('let n: usize = width.parse().unwrap();',`let (active,cap)=width.split_once('/').unwrap();
+        let n: usize = active.parse().unwrap();
+        let cap: usize = cap.parse().unwrap();`);
+change('assert!((1..=8).contains(&n));','assert!(n<=cap && cap<=64 && (n<=8 || n%8==0));\n        println!("CELL {n} {cap}");');
+change('Service::new(&mut state, model.bytes());','Service::<8192,64,2048>::cpu_load(&mut state, model.bytes(),n);\n                service.decode_cap=cap;');
+s=s.replaceAll('qs[offset + i]', 'qs[(offset + i)%8]');
+fs.writeFileSync(dest+'bench-src/examples/replay.rs',s);
+fs.writeFileSync(dest+'baseline.json',JSON.stringify({commit:git('rev-parse',base).toString().trim(),driver:sha('aios-inference/examples/report.rs'),results:sha('docs/benchmark/results.json'),frozen:sha(orig+'frozen.txt'),adapter:sha(dest+'bench-src/examples/replay.rs')},null,2)+'\n');

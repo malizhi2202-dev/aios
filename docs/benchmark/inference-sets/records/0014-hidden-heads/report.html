@@ -1,0 +1,558 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AIOS · 隐藏状态复用</title>
+<style>body{margin:auto;padding:36px 5vw 72px;max-width:1100px;background:#f7f8fa;color:#1a3345;font:16px/1.7 system-ui,"Microsoft YaHei";font-variant-numeric:tabular-nums}small,aside{color:#4d6172}h1,h2{line-height:1.3}h1{font-size:clamp(26px,4vw,41px)}h2{font-size:23px;margin:36px 0 14px}h3{font-size:17px;margin:24px 0 10px}section{overflow:auto}table{min-width:100%;border-collapse:collapse;background:white;font-size:14px;text-align:right}td,th{padding:8px 12px;white-space:nowrap;border-bottom:1px solid #d9e1e5}th{background:#183246;color:white}td:first-child,th:first-child{text-align:left}aside{font-size:14px;margin:10px 0}i{display:inline-block;height:12px;margin-right:10px}b{color:#007160}tr:hover,details[open]{background:#e9f3f1}details{border-bottom:1px solid #d1dce1;padding:9px}summary{cursor:pointer}article{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0;padding:12px;background:white}a{color:#03685c}</style>
+<small>AIOS　/　Qwen3-4B-Instruct-2507　·　Q4_K_M　·　RTX 5070 Laptop</small><h1>复用隐藏状态，能少跑几次完整前向？</h1>
+<p>32 道新题，七种配置，正反序各一次。每轮分别跑混合请求和全部单路请求，额外重复请求单列。所有配置的输出 ID 及停止原因逐题相同。</p>
+<p>题集 0014　·　每轮 1163 个输出 token　·　单路近邻最多 7 步 <b>+2.88%</b>　·　混合 <b>-0.50%</b></p>
+<aside>回答中有 24 / 1067 个连续 4 token 的窗口也出现在训练回答中，占 2.25%。该比例只在事后统计。</aside>
+<h2>01　单路连续回答 32 题</h2>
+<section><table><thead><tr><th>配置</th><th>平均 token/s</th><th>相对现有</th><th>完整前向</th><th>输出 / 完整前向</th><th>回读次数</th><th>预测耗时 ms</th><th>逻辑 MiB / token</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td><i style="width:108.87px;background:#007564"></i>151.79</td><td>—</td><td>840</td><td>1.385</td><td>0</td><td>0.00</td><td>1,715.09</td></tr>
+<tr><td>当前词频</td><td><i style="width:108.59px;background:#7393ad"></i>151.40</td><td>-0.25%</td><td>838</td><td>1.388</td><td>0</td><td>0.21</td><td>1,711.01</td></tr>
+<tr><td>连续匹配</td><td><i style="width:107.44px;background:#7393ad"></i>149.79</td><td>-1.31%</td><td>849</td><td>1.370</td><td>0</td><td>0.73</td><td>1,733.47</td></tr>
+<tr><td>两个线性头</td><td><i style="width:110.66px;background:#7393ad"></i>154.28</td><td>+1.65%</td><td>819</td><td>1.420</td><td>756</td><td>77.65</td><td>1,672.22</td></tr>
+<tr><td>近邻 1 步</td><td><i style="width:110.12px;background:#7393ad"></i>153.53</td><td>+1.15%</td><td>827</td><td>1.406</td><td>555</td><td>48.40</td><td>1,688.55</td></tr>
+<tr><td>近邻 2 步</td><td><i style="width:109.52px;background:#7393ad"></i>152.70</td><td>+0.60%</td><td>829</td><td>1.403</td><td>547</td><td>45.63</td><td>1,692.63</td></tr>
+<tr><td>近邻最多 7 步</td><td><i style="width:112.00px;background:#b96528"></i>156.15</td><td>+2.88%</td><td>812</td><td>1.432</td><td>537</td><td>49.45</td><td>1,657.92</td></tr>
+</tbody></table></section>
+<aside>完整前向含提示处理。逻辑投影字节按每次用到的矩阵计一次，包含输出头，不含 CPU 上的检索或预测权重。未测物理显存带宽。预测耗时包含从 GPU 回读状态。</aside>
+<section><table><thead><tr><th>配置</th><th>首轮 / 反序 token/s</th><th>首字中位 ms</th><th>首字 P95 ms</th><th>间隔 P95 ms</th><th>连续命中两步 / 提供两步</th><th>全部接受 / 提议</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>151.83 / 151.74</td><td>12.69</td><td>13.94</td><td>9.15</td><td>—</td><td>326 / 5061</td></tr>
+<tr><td>当前词频</td><td>151.45 / 151.36</td><td>13.08</td><td>14.34</td><td>9.21</td><td>7 / 26</td><td>328 / 5032</td></tr>
+<tr><td>连续匹配</td><td>150.47 / 149.11</td><td>12.77</td><td>14.12</td><td>9.19</td><td>6 / 142</td><td>317 / 5098</td></tr>
+<tr><td>两个线性头</td><td>153.85 / 154.71</td><td>12.63</td><td>14.78</td><td>9.25</td><td>3 / 29</td><td>347 / 4901</td></tr>
+<tr><td>近邻 1 步</td><td>153.80 / 153.26</td><td>12.57</td><td>14.05</td><td>9.22</td><td>—</td><td>339 / 4954</td></tr>
+<tr><td>近邻 2 步</td><td>153.15 / 152.25</td><td>12.81</td><td>14.38</td><td>9.22</td><td>10 / 54</td><td>337 / 4980</td></tr>
+<tr><td>近邻最多 7 步</td><td>155.99 / 156.32</td><td>12.79</td><td>14.53</td><td>9.21</td><td>9 / 50</td><td>354 / 4875</td></tr>
+</tbody></table></section>
+<section><table><thead><tr><th>配置</th><th>有候选 / 可预测</th><th>原首猜命中</th><th>新首猜命中</th><th>纠正 / 破坏</th><th>回读 ms</th><th>逻辑读取变化</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>0 / 0</td><td>0</td><td>0</td><td>0 / 0</td><td>0.00</td><td>0.00%</td></tr>
+<tr><td>当前词频</td><td>64 / 775</td><td>23</td><td>28</td><td>20 / 15</td><td>0.00</td><td>-0.24%</td></tr>
+<tr><td>连续匹配</td><td>146 / 784</td><td>38</td><td>26</td><td>19 / 31</td><td>0.00</td><td>+1.07%</td></tr>
+<tr><td>两个线性头</td><td>114 / 756</td><td>30</td><td>41</td><td>30 / 19</td><td>63.71</td><td>-2.50%</td></tr>
+<tr><td>近邻 1 步</td><td>60 / 763</td><td>13</td><td>29</td><td>23 / 7</td><td>46.26</td><td>-1.55%</td></tr>
+<tr><td>近邻 2 步</td><td>55 / 765</td><td>9</td><td>24</td><td>20 / 5</td><td>43.16</td><td>-1.31%</td></tr>
+<tr><td>近邻最多 7 步</td><td>50 / 749</td><td>8</td><td>23</td><td>20 / 5</td><td>47.13</td><td>-3.33%</td></tr>
+</tbody></table></section>
+<aside>原首猜和新首猜同位置对比，只统计给出候选的机会。连续命中需要前两步都通过完整模型验证。每组后续路径会变化，首猜净增与最终减少的前向数可能不同。</aside>
+<details><summary>题目构成对结论的影响</summary>
+<section><table><thead><tr><th>对照</th><th>节省前向</th><th>前向减少 / 增加的批数</th><th>耗时比折算增幅</th><th>重采样中间 95%</th></tr></thead><tbody>
+<tr><td>近邻最多 7 步 对 现有引擎</td><td>28</td><td>12 / 3</td><td>+2.88%</td><td>+0.77% 至 +5.28%</td></tr>
+<tr><td>近邻最多 7 步 对 连续匹配</td><td>37</td><td>18 / 8</td><td>+4.25%</td><td>+1.94% 至 +6.70%</td></tr>
+<tr><td>连续匹配 对 现有引擎</td><td>-9</td><td>10 / 12</td><td>-1.32%</td><td>-3.81% 至 +1.10%</td></tr>
+<tr><td>近邻最多 7 步 对 近邻 2 步</td><td>17</td><td>8 / 1</td><td>+2.26%</td><td>+0.81% 至 +4.04%</td></tr>
+<tr><td>两个线性头 对 现有引擎</td><td>21</td><td>15 / 9</td><td>+1.64%</td><td>-0.32% 至 +3.69%</td></tr>
+</tbody></table></section>
+<aside>取两次耗时均值，按单题或并发批次成对重采样一万次。与上方先算每轮吞吐再平均的口径略有差别。区间只反映这批题的组成变化。</aside></details>
+<details><summary>按输入和缓存命中分组查看首字 / 完成时间（毫秒）</summary>
+<section><table><thead><tr><th>分组</th><th>题数</th><th>现有引擎</th><th>当前词频</th><th>连续匹配</th><th>两个线性头</th><th>近邻 1 步</th><th>近邻 2 步</th><th>近邻最多 7 步</th></tr></thead><tbody>
+<tr><td>短问</td><td>8</td><td>9.6 / 258.3</td><td>9.6 / 249.2</td><td>9.6 / 265.7</td><td>9.5 / 255.2</td><td>9.5 / 263.0</td><td>9.6 / 263.5</td><td>9.5 / 253.8</td></tr>
+<tr><td>长问</td><td>8</td><td>13.7 / 230.9</td><td>13.9 / 227.8</td><td>13.7 / 214.0</td><td>13.6 / 215.0</td><td>13.5 / 222.7</td><td>13.8 / 224.4</td><td>13.7 / 200.9</td></tr>
+<tr><td>中等长度</td><td>8</td><td>12.8 / 320.9</td><td>13.2 / 302.2</td><td>13.0 / 324.9</td><td>13.0 / 305.2</td><td>13.0 / 302.6</td><td>13.0 / 303.5</td><td>12.9 / 298.6</td></tr>
+<tr><td>简答</td><td>8</td><td>12.8 / 213.6</td><td>13.3 / 209.7</td><td>12.7 / 209.4</td><td>12.7 / 206.4</td><td>12.5 / 213.7</td><td>13.1 / 214.9</td><td>12.9 / 214.5</td></tr>
+<tr><td>无私有前缀命中</td><td>32</td><td>12.7 / 225.5</td><td>13.1 / 221.9</td><td>12.8 / 220.3</td><td>12.6 / 221.4</td><td>12.6 / 223.4</td><td>12.8 / 225.2</td><td>12.8 / 216.8</td></tr>
+<tr><td>私有前缀命中</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+<tr><td>额外重复</td><td>1</td><td>14.2 / 122.6</td><td>14.7 / 123.8</td><td>14.0 / 122.6</td><td>14.1 / 132.1</td><td>14.2 / 124.4</td><td>13.8 / 123.4</td><td>14.9 / 124.3</td></tr>
+</tbody></table></section>
+</details>
+<h2>02　1、2、4、8 路混合</h2>
+<section><table><thead><tr><th>配置</th><th>平均 token/s</th><th>相对现有</th><th>完整前向</th><th>输出 / 完整前向</th><th>回读次数</th><th>预测耗时 ms</th><th>逻辑 MiB / token</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td><i style="width:112.00px;background:#007564"></i>361.72</td><td>—</td><td>350</td><td>3.323</td><td>0</td><td>0.00</td><td>714.62</td></tr>
+<tr><td>当前词频</td><td><i style="width:111.01px;background:#7393ad"></i>358.53</td><td>-0.88%</td><td>350</td><td>3.323</td><td>0</td><td>0.11</td><td>714.62</td></tr>
+<tr><td>连续匹配</td><td><i style="width:108.56px;background:#7393ad"></i>350.60</td><td>-3.07%</td><td>350</td><td>3.323</td><td>0</td><td>0.47</td><td>714.62</td></tr>
+<tr><td>两个线性头</td><td><i style="width:110.89px;background:#7393ad"></i>358.15</td><td>-0.99%</td><td>347</td><td>3.352</td><td>550</td><td>41.83</td><td>708.50</td></tr>
+<tr><td>近邻 1 步</td><td><i style="width:111.91px;background:#7393ad"></i>361.42</td><td>-0.08%</td><td>348</td><td>3.342</td><td>399</td><td>25.36</td><td>710.54</td></tr>
+<tr><td>近邻 2 步</td><td><i style="width:110.37px;background:#7393ad"></i>356.46</td><td>-1.45%</td><td>349</td><td>3.332</td><td>403</td><td>25.64</td><td>712.58</td></tr>
+<tr><td>近邻最多 7 步</td><td><i style="width:111.44px;background:#7393ad"></i>359.93</td><td>-0.50%</td><td>349</td><td>3.332</td><td>404</td><td>27.62</td><td>712.58</td></tr>
+</tbody></table></section>
+<aside>完整前向含提示处理。逻辑投影字节按每次用到的矩阵计一次，包含输出头，不含 CPU 上的检索或预测权重。未测物理显存带宽。预测耗时包含从 GPU 回读状态。</aside>
+<section><table><thead><tr><th>配置</th><th>首轮 / 反序 token/s</th><th>首字中位 ms</th><th>首字 P95 ms</th><th>间隔 P95 ms</th><th>连续命中两步 / 提供两步</th><th>全部接受 / 提议</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>360.72 / 362.72</td><td>35.77</td><td>57.11</td><td>9.62</td><td>—</td><td>149 / 1551</td></tr>
+<tr><td>当前词频</td><td>356.12 / 360.93</td><td>36.39</td><td>59.36</td><td>9.66</td><td>1 / 8</td><td>159 / 1561</td></tr>
+<tr><td>连续匹配</td><td>354.12 / 347.07</td><td>38.10</td><td>60.53</td><td>10.26</td><td>3 / 58</td><td>161 / 1570</td></tr>
+<tr><td>两个线性头</td><td>356.94 / 359.35</td><td>36.68</td><td>59.12</td><td>9.77</td><td>1 / 15</td><td>158 / 1540</td></tr>
+<tr><td>近邻 1 步</td><td>361.87 / 360.96</td><td>35.23</td><td>55.94</td><td>9.77</td><td>—</td><td>163 / 1540</td></tr>
+<tr><td>近邻 2 步</td><td>361.45 / 351.48</td><td>37.24</td><td>57.96</td><td>9.59</td><td>3 / 17</td><td>160 / 1546</td></tr>
+<tr><td>近邻最多 7 步</td><td>360.90 / 358.95</td><td>35.89</td><td>57.32</td><td>9.38</td><td>3 / 16</td><td>159 / 1541</td></tr>
+</tbody></table></section>
+<section><table><thead><tr><th>配置</th><th>有候选 / 可预测</th><th>原首猜命中</th><th>新首猜命中</th><th>纠正 / 破坏</th><th>回读 ms</th><th>逻辑读取变化</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>0 / 0</td><td>0</td><td>0</td><td>0 / 0</td><td>0.00</td><td>0.00%</td></tr>
+<tr><td>当前词频</td><td>54 / 542</td><td>15</td><td>26</td><td>21 / 10</td><td>0.00</td><td>0.00%</td></tr>
+<tr><td>连续匹配</td><td>113 / 549</td><td>15</td><td>24</td><td>22 / 13</td><td>0.00</td><td>0.00%</td></tr>
+<tr><td>两个线性头</td><td>86 / 550</td><td>15</td><td>33</td><td>27 / 9</td><td>31.52</td><td>-0.86%</td></tr>
+<tr><td>近邻 1 步</td><td>43 / 548</td><td>7</td><td>21</td><td>15 / 1</td><td>23.66</td><td>-0.57%</td></tr>
+<tr><td>近邻 2 步</td><td>43 / 548</td><td>5</td><td>19</td><td>15 / 1</td><td>23.98</td><td>-0.29%</td></tr>
+<tr><td>近邻最多 7 步</td><td>42 / 549</td><td>5</td><td>18</td><td>14 / 1</td><td>26.11</td><td>-0.29%</td></tr>
+</tbody></table></section>
+<aside>原首猜和新首猜同位置对比，只统计给出候选的机会。连续命中需要前两步都通过完整模型验证。每组后续路径会变化，首猜净增与最终减少的前向数可能不同。</aside>
+<section><table><thead><tr><th>配置</th><th>单路</th><th>2 路</th><th>4 路</th><th>8 路</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>155.34</td><td>220.02</td><td>357.41</td><td>549.55</td></tr>
+<tr><td>当前词频</td><td>158.93</td><td>215.11</td><td>346.15</td><td>545.71</td></tr>
+<tr><td>连续匹配</td><td>146.97</td><td>202.36</td><td>344.61</td><td>553.86</td></tr>
+<tr><td>两个线性头</td><td>157.07</td><td>210.53</td><td>359.86</td><td>536.07</td></tr>
+<tr><td>近邻 1 步</td><td>157.68</td><td>222.66</td><td>353.86</td><td>544.93</td></tr>
+<tr><td>近邻 2 步</td><td>159.23</td><td>211.80</td><td>342.45</td><td>543.94</td></tr>
+<tr><td>近邻最多 7 步</td><td>159.46</td><td>215.88</td><td>346.33</td><td>549.56</td></tr>
+</tbody></table></section>
+<details><summary>题目构成对结论的影响</summary>
+<section><table><thead><tr><th>对照</th><th>节省前向</th><th>前向减少 / 增加的批数</th><th>耗时比折算增幅</th><th>重采样中间 95%</th></tr></thead><tbody>
+<tr><td>近邻最多 7 步 对 现有引擎</td><td>1</td><td>3 / 2</td><td>-0.50%</td><td>-3.07% 至 +2.02%</td></tr>
+<tr><td>近邻最多 7 步 对 连续匹配</td><td>1</td><td>3 / 3</td><td>+2.67%</td><td>-0.85% 至 +7.59%</td></tr>
+<tr><td>连续匹配 对 现有引擎</td><td>0</td><td>2 / 3</td><td>-3.08%</td><td>-5.86% 至 -0.80%</td></tr>
+<tr><td>近邻最多 7 步 对 近邻 2 步</td><td>0</td><td>0 / 0</td><td>+0.99%</td><td>+0.50% 至 +1.43%</td></tr>
+<tr><td>两个线性头 对 现有引擎</td><td>3</td><td>3 / 4</td><td>-0.99%</td><td>-3.10% 至 +1.55%</td></tr>
+</tbody></table></section>
+<aside>取两次耗时均值，按单题或并发批次成对重采样一万次。与上方先算每轮吞吐再平均的口径略有差别。区间只反映这批题的组成变化。</aside></details>
+<details><summary>按输入和缓存命中分组查看首字 / 完成时间（毫秒）</summary>
+<section><table><thead><tr><th>分组</th><th>题数</th><th>现有引擎</th><th>当前词频</th><th>连续匹配</th><th>两个线性头</th><th>近邻 1 步</th><th>近邻 2 步</th><th>近邻最多 7 步</th></tr></thead><tbody>
+<tr><td>短问</td><td>8</td><td>29.7 / 338.1</td><td>30.4 / 333.3</td><td>32.2 / 349.0</td><td>30.7 / 343.7</td><td>29.7 / 340.4</td><td>30.7 / 347.7</td><td>30.2 / 343.9</td></tr>
+<tr><td>长问</td><td>8</td><td>43.5 / 279.0</td><td>44.3 / 284.4</td><td>45.7 / 297.0</td><td>44.4 / 282.1</td><td>42.6 / 277.5</td><td>45.0 / 290.5</td><td>43.5 / 284.3</td></tr>
+<tr><td>中等长度</td><td>8</td><td>35.8 / 355.9</td><td>36.4 / 350.1</td><td>38.1 / 356.3</td><td>36.7 / 339.2</td><td>35.2 / 333.0</td><td>37.2 / 335.2</td><td>35.9 / 333.2</td></tr>
+<tr><td>简答</td><td>8</td><td>28.9 / 231.0</td><td>29.9 / 228.1</td><td>29.8 / 231.6</td><td>29.4 / 238.8</td><td>28.6 / 237.4</td><td>29.7 / 238.2</td><td>28.8 / 237.4</td></tr>
+<tr><td>无私有前缀命中</td><td>32</td><td>35.8 / 320.5</td><td>36.4 / 314.0</td><td>38.1 / 317.1</td><td>36.7 / 314.0</td><td>35.2 / 309.7</td><td>37.2 / 314.7</td><td>35.9 / 309.4</td></tr>
+<tr><td>私有前缀命中</td><td>0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+<tr><td>额外重复</td><td>1</td><td>14.6 / 118.4</td><td>15.1 / 120.2</td><td>14.3 / 122.3</td><td>14.7 / 130.9</td><td>14.9 / 121.0</td><td>14.5 / 121.5</td><td>14.5 / 121.2</td></tr>
+</tbody></table></section>
+</details>
+<h2>03　资源采样</h2>
+<section><table><thead><tr><th>轮次</th><th>配置</th><th>GPU 峰值 MiB</th><th>SM MHz</th><th>最高温度 °C</th><th>进程私有 MiB</th><th>CPU 秒</th><th>原始记录</th></tr></thead><tbody>
+<tr><td>0</td><td>现有引擎</td><td>2997</td><td>2415</td><td>70</td><td>3,191.74</td><td>16.11</td><td><a href="00-base.txt">输出</a>　<a href="00-base.csv">设备</a></td></tr>
+<tr><td>1</td><td>当前词频</td><td>2997</td><td>2392</td><td>70</td><td>3,188.22</td><td>15.64</td><td><a href="01-freq.txt">输出</a>　<a href="01-freq.csv">设备</a></td></tr>
+<tr><td>2</td><td>连续匹配</td><td>2997</td><td>2400</td><td>70</td><td>3,202.34</td><td>16.44</td><td><a href="02-ngram.txt">输出</a>　<a href="02-ngram.csv">设备</a></td></tr>
+<tr><td>3</td><td>两个线性头</td><td>2997</td><td>2422</td><td>70</td><td>3,199.53</td><td>16.11</td><td><a href="03-linear.txt">输出</a>　<a href="03-linear.csv">设备</a></td></tr>
+<tr><td>4</td><td>近邻 1 步</td><td>2997</td><td>2478.5</td><td>71</td><td>3,214.59</td><td>16.13</td><td><a href="04-one.txt">输出</a>　<a href="04-one.csv">设备</a></td></tr>
+<tr><td>5</td><td>近邻 2 步</td><td>2997</td><td>2474.5</td><td>71</td><td>3,211.68</td><td>15.89</td><td><a href="05-near.txt">输出</a>　<a href="05-near.csv">设备</a></td></tr>
+<tr><td>6</td><td>近邻最多 7 步</td><td>2997</td><td>2430</td><td>71</td><td>3,219.29</td><td>15.47</td><td><a href="06-span.txt">输出</a>　<a href="06-span.csv">设备</a></td></tr>
+<tr><td>7</td><td>近邻最多 7 步</td><td>2997</td><td>2422</td><td>71</td><td>3,192.91</td><td>15.94</td><td><a href="07-span.txt">输出</a>　<a href="07-span.csv">设备</a></td></tr>
+<tr><td>8</td><td>近邻 2 步</td><td>2997</td><td>2347</td><td>70</td><td>3,195.83</td><td>15.80</td><td><a href="08-near.txt">输出</a>　<a href="08-near.csv">设备</a></td></tr>
+<tr><td>9</td><td>近邻 1 步</td><td>2997</td><td>2430</td><td>71</td><td>3,210.91</td><td>16.25</td><td><a href="09-one.txt">输出</a>　<a href="09-one.csv">设备</a></td></tr>
+<tr><td>10</td><td>两个线性头</td><td>2997</td><td>2430</td><td>71</td><td>3,197.38</td><td>15.80</td><td><a href="10-linear.txt">输出</a>　<a href="10-linear.csv">设备</a></td></tr>
+<tr><td>11</td><td>连续匹配</td><td>2997</td><td>2276</td><td>71</td><td>3,186.97</td><td>16.44</td><td><a href="11-ngram.txt">输出</a>　<a href="11-ngram.csv">设备</a></td></tr>
+<tr><td>12</td><td>当前词频</td><td>2997</td><td>2310</td><td>71</td><td>3,220.09</td><td>16.03</td><td><a href="12-freq.txt">输出</a>　<a href="12-freq.csv">设备</a></td></tr>
+<tr><td>13</td><td>现有引擎</td><td>2997</td><td>2422</td><td>71</td><td>3,195.65</td><td>16.03</td><td><a href="13-base.txt">输出</a>　<a href="13-base.csv">设备</a></td></tr>
+</tbody></table></section>
+<aside>GPU 为整卡采样，包含初始化。SM 时钟中位数和最高温度取显存大于 2,000 MiB、功率大于 40 W 的样本。峰值可能漏采。</aside><h2>04　逐题结果</h2><aside>展开可看原文和各方案单路耗时。部分输出到达生成上限。题号从零起。</aside>
+<details><summary>0　日和月拼成哪个字</summary><article>“日”和“月”拼成的字是 **“明”</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>16</td><td>13</td><td>0</td><td>0.00</td><td>114.85</td></tr>
+<tr><td>当前词频</td><td>16</td><td>14</td><td>-1</td><td>0.00</td><td>123.59</td></tr>
+<tr><td>连续匹配</td><td>16</td><td>13</td><td>-1</td><td>0.01</td><td>114.95</td></tr>
+<tr><td>两个线性头</td><td>16</td><td>11</td><td>1</td><td>0.95</td><td>97.91</td></tr>
+<tr><td>近邻 1 步</td><td>16</td><td>13</td><td>0</td><td>1.02</td><td>115.11</td></tr>
+<tr><td>近邻 2 步</td><td>16</td><td>13</td><td>0</td><td>0.89</td><td>115.44</td></tr>
+<tr><td>近邻最多 7 步</td><td>16</td><td>13</td><td>0</td><td>0.89</td><td>114.98</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>1　明天我休假，小陈值班，若投影仪没送到就先用白板。替我给他留个简短便条。</summary><article>小陈，明天你值班，我休假。如果投影仪没送到，就先用白板。谢谢！</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>24</td><td>13</td><td>0</td><td>0.00</td><td>121.58</td></tr>
+<tr><td>当前词频</td><td>24</td><td>13</td><td>0</td><td>0.00</td><td>121.67</td></tr>
+<tr><td>连续匹配</td><td>24</td><td>13</td><td>-1</td><td>0.02</td><td>122.11</td></tr>
+<tr><td>两个线性头</td><td>24</td><td>14</td><td>0</td><td>1.24</td><td>130.97</td></tr>
+<tr><td>近邻 1 步</td><td>24</td><td>13</td><td>0</td><td>0.81</td><td>121.36</td></tr>
+<tr><td>近邻 2 步</td><td>24</td><td>13</td><td>0</td><td>0.88</td><td>122.46</td></tr>
+<tr><td>近邻最多 7 步</td><td>24</td><td>13</td><td>0</td><td>0.91</td><td>121.91</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>2　How is a queue like a line at a bakery? Use one concrete example.</summary><article>A queue is like a line at a bakery because both follow a **first-come, first-served** principle — the person or item that arrives first gets</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>32</td><td>25</td><td>0</td><td>0.00</td><td>229.57</td></tr>
+<tr><td>当前词频</td><td>32</td><td>25</td><td>0</td><td>0.00</td><td>229.78</td></tr>
+<tr><td>连续匹配</td><td>32</td><td>25</td><td>0</td><td>0.02</td><td>230.88</td></tr>
+<tr><td>两个线性头</td><td>32</td><td>26</td><td>0</td><td>2.36</td><td>240.59</td></tr>
+<tr><td>近邻 1 步</td><td>32</td><td>25</td><td>0</td><td>1.04</td><td>228.69</td></tr>
+<tr><td>近邻 2 步</td><td>32</td><td>25</td><td>0</td><td>1.05</td><td>231.00</td></tr>
+<tr><td>近邻最多 7 步</td><td>32</td><td>25</td><td>0</td><td>1.08</td><td>229.62</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>3　群里发“你又漏填了”有点冲，换个说法，保留提醒。</summary><article>当然可以，以下是几种更温和、不失提醒效果的表达方式，你可以根据群里的氛围选择使用：
+
+1. “刚刚看到有项信息还没填，是不是漏了？提醒一下，方便大家统一进度～”  
+</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>48</td><td>37</td><td>0</td><td>0.00</td><td>342.70</td></tr>
+<tr><td>当前词频</td><td>48</td><td>34</td><td>1</td><td>0.01</td><td>312.44</td></tr>
+<tr><td>连续匹配</td><td>48</td><td>38</td><td>-1</td><td>0.04</td><td>348.35</td></tr>
+<tr><td>两个线性头</td><td>48</td><td>35</td><td>-1</td><td>3.69</td><td>326.32</td></tr>
+<tr><td>近邻 1 步</td><td>48</td><td>35</td><td>-1</td><td>2.63</td><td>321.66</td></tr>
+<tr><td>近邻 2 步</td><td>48</td><td>34</td><td>1</td><td>2.22</td><td>314.45</td></tr>
+<tr><td>近邻最多 7 步</td><td>48</td><td>34</td><td>0</td><td>2.47</td><td>313.92</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>4　ETA 咋读，指啥？</summary><article>“ETA” 读作：**艾塔**（拼音：ài t</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>16</td><td>13</td><td>0</td><td>0.00</td><td>117.81</td></tr>
+<tr><td>当前词频</td><td>16</td><td>13</td><td>0</td><td>0.00</td><td>117.19</td></tr>
+<tr><td>连续匹配</td><td>16</td><td>13</td><td>0</td><td>0.01</td><td>117.21</td></tr>
+<tr><td>两个线性头</td><td>16</td><td>13</td><td>0</td><td>1.18</td><td>118.20</td></tr>
+<tr><td>近邻 1 步</td><td>16</td><td>13</td><td>0</td><td>0.68</td><td>116.97</td></tr>
+<tr><td>近邻 2 步</td><td>16</td><td>11</td><td>0</td><td>0.60</td><td>99.85</td></tr>
+<tr><td>近邻最多 7 步</td><td>16</td><td>11</td><td>0</td><td>0.70</td><td>99.53</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>5　在 Python 里有个字符串列表，想忽略大小写去重，还得保留原拼写和顺序。代码怎么写？</summary><article>在 Python 中，如果你有一个字符串列表，想要**忽略大小写去重**，但**保留原始字符串的拼写和顺序**，可以这样做：
+
+### ✅ 示例代码：
+
+```python
+def deduplicate_ignore_case(string</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>48</td><td>30</td><td>0</td><td>0.00</td><td>274.82</td></tr>
+<tr><td>当前词频</td><td>48</td><td>30</td><td>0</td><td>0.01</td><td>273.90</td></tr>
+<tr><td>连续匹配</td><td>48</td><td>29</td><td>2</td><td>0.03</td><td>266.23</td></tr>
+<tr><td>两个线性头</td><td>48</td><td>30</td><td>1</td><td>3.28</td><td>277.01</td></tr>
+<tr><td>近邻 1 步</td><td>48</td><td>29</td><td>1</td><td>1.60</td><td>265.07</td></tr>
+<tr><td>近邻 2 步</td><td>48</td><td>31</td><td>1</td><td>1.65</td><td>284.03</td></tr>
+<tr><td>近邻最多 7 步</td><td>48</td><td>30</td><td>1</td><td>1.79</td><td>274.72</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>6　有人说会飞的全是鸟，找两个反例反驳他。</summary><article>这个说法“会飞的全是鸟”是一种以偏概全的错误</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>16</td><td>10</td><td>0</td><td>0.00</td><td>92.19</td></tr>
+<tr><td>当前词频</td><td>16</td><td>10</td><td>0</td><td>0.00</td><td>92.70</td></tr>
+<tr><td>连续匹配</td><td>16</td><td>11</td><td>0</td><td>0.01</td><td>102.35</td></tr>
+<tr><td>两个线性头</td><td>16</td><td>10</td><td>0</td><td>0.95</td><td>93.87</td></tr>
+<tr><td>近邻 1 步</td><td>16</td><td>10</td><td>0</td><td>0.71</td><td>92.95</td></tr>
+<tr><td>近邻 2 步</td><td>16</td><td>10</td><td>0</td><td>0.72</td><td>93.42</td></tr>
+<tr><td>近邻最多 7 步</td><td>16</td><td>10</td><td>0</td><td>0.65</td><td>92.86</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>7　Make this active voice. The maps were printed by Sam.</summary><article>Sam printed the maps.</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>5</td><td>6</td><td>0</td><td>0.00</td><td>56.81</td></tr>
+<tr><td>当前词频</td><td>5</td><td>6</td><td>0</td><td>0.00</td><td>57.56</td></tr>
+<tr><td>连续匹配</td><td>5</td><td>6</td><td>0</td><td>0.00</td><td>57.87</td></tr>
+<tr><td>两个线性头</td><td>5</td><td>6</td><td>0</td><td>0.52</td><td>57.94</td></tr>
+<tr><td>近邻 1 步</td><td>5</td><td>6</td><td>0</td><td>0.18</td><td>56.69</td></tr>
+<tr><td>近邻 2 步</td><td>5</td><td>6</td><td>0</td><td>0.20</td><td>57.53</td></tr>
+<tr><td>近邻最多 7 步</td><td>5</td><td>6</td><td>0</td><td>0.32</td><td>57.33</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>8　Suggest three variable names for time since the last save.</summary><article>Sure! Here are three clear and descriptive variable names for "time since the last</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>16</td><td>13</td><td>0</td><td>0.00</td><td>119.98</td></tr>
+<tr><td>当前词频</td><td>16</td><td>11</td><td>1</td><td>0.00</td><td>102.26</td></tr>
+<tr><td>连续匹配</td><td>16</td><td>12</td><td>1</td><td>0.01</td><td>112.46</td></tr>
+<tr><td>两个线性头</td><td>16</td><td>11</td><td>1</td><td>0.93</td><td>103.06</td></tr>
+<tr><td>近邻 1 步</td><td>16</td><td>12</td><td>1</td><td>0.69</td><td>110.64</td></tr>
+<tr><td>近邻 2 步</td><td>16</td><td>11</td><td>1</td><td>0.57</td><td>102.45</td></tr>
+<tr><td>近邻最多 7 步</td><td>16</td><td>11</td><td>1</td><td>0.66</td><td>102.45</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>9　为啥车窗会起雾呀</summary><article>车窗起雾是一个常见的现象，主要是因为**车内和车外的温差**以及**水蒸气的凝结**造成的。下面我们来详细解释一下为什么车窗会起雾：
+
+---
+
+### 🔍 �</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>48</td><td>36</td><td>0</td><td>0.00</td><td>325.42</td></tr>
+<tr><td>当前词频</td><td>48</td><td>34</td><td>1</td><td>0.01</td><td>305.74</td></tr>
+<tr><td>连续匹配</td><td>48</td><td>37</td><td>0</td><td>0.03</td><td>333.86</td></tr>
+<tr><td>两个线性头</td><td>48</td><td>34</td><td>2</td><td>3.14</td><td>308.59</td></tr>
+<tr><td>近邻 1 步</td><td>48</td><td>35</td><td>0</td><td>2.34</td><td>314.86</td></tr>
+<tr><td>近邻 2 步</td><td>48</td><td>35</td><td>0</td><td>2.26</td><td>316.44</td></tr>
+<tr><td>近邻最多 7 步</td><td>48</td><td>35</td><td>0</td><td>2.38</td><td>315.31</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>10　Sort these by length, shortest first. olive, fig, peach, pear.</summary><article>To sort the words: **olive, fig, peach, pear** by length (shortest first), let's count the number of letters in each:
+
+</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>32</td><td>24</td><td>0</td><td>0.00</td><td>219.01</td></tr>
+<tr><td>当前词频</td><td>32</td><td>23</td><td>0</td><td>0.01</td><td>209.49</td></tr>
+<tr><td>连续匹配</td><td>32</td><td>24</td><td>0</td><td>0.02</td><td>218.50</td></tr>
+<tr><td>两个线性头</td><td>32</td><td>24</td><td>0</td><td>2.25</td><td>219.95</td></tr>
+<tr><td>近邻 1 步</td><td>32</td><td>24</td><td>0</td><td>1.12</td><td>218.16</td></tr>
+<tr><td>近邻 2 步</td><td>32</td><td>24</td><td>0</td><td>1.06</td><td>219.31</td></tr>
+<tr><td>近邻最多 7 步</td><td>32</td><td>24</td><td>0</td><td>1.34</td><td>219.02</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>11　一打半有几个？</summary><article>“一打半”是一个中文表达，我们来一步步分析它的含义。
+
+---
+
+**第一步：理解“一打”**
+
+“一打”在中文里通常表示 **12个**。  
+比如：“一打鸡蛋”就是12个鸡蛋。
+
+---
+
+**第二步：理解“半”**
+
+</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>64</td><td>46</td><td>0</td><td>0.00</td><td>414.05</td></tr>
+<tr><td>当前词频</td><td>64</td><td>47</td><td>-2</td><td>0.01</td><td>423.67</td></tr>
+<tr><td>连续匹配</td><td>64</td><td>43</td><td>-1</td><td>0.04</td><td>391.32</td></tr>
+<tr><td>两个线性头</td><td>64</td><td>45</td><td>2</td><td>4.15</td><td>408.25</td></tr>
+<tr><td>近邻 1 步</td><td>64</td><td>45</td><td>3</td><td>3.14</td><td>407.25</td></tr>
+<tr><td>近邻 2 步</td><td>64</td><td>44</td><td>1</td><td>3.01</td><td>399.13</td></tr>
+<tr><td>近邻最多 7 步</td><td>64</td><td>42</td><td>0</td><td>2.95</td><td>380.83</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>12　约好今晚排练，同伴临时有事，我想改到周末又怕他没空。替我写条消息，语气自然点。</summary><article>当然可以，这里有一条自然又体贴的消息，既表达了你的想法，又给了对方灵活的空间：
+
+---
+
+嘿，本来约好的今晚排练，</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>32</td><td>26</td><td>0</td><td>0.00</td><td>240.41</td></tr>
+<tr><td>当前词频</td><td>32</td><td>26</td><td>1</td><td>0.01</td><td>241.67</td></tr>
+<tr><td>连续匹配</td><td>32</td><td>22</td><td>-1</td><td>0.03</td><td>206.07</td></tr>
+<tr><td>两个线性头</td><td>32</td><td>22</td><td>1</td><td>2.13</td><td>207.00</td></tr>
+<tr><td>近邻 1 步</td><td>32</td><td>25</td><td>-1</td><td>1.43</td><td>232.26</td></tr>
+<tr><td>近邻 2 步</td><td>32</td><td>25</td><td>0</td><td>1.57</td><td>233.69</td></tr>
+<tr><td>近邻最多 7 步</td><td>32</td><td>23</td><td>0</td><td>1.41</td><td>214.65</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>13　帮我把七点一刻、下午四点半都改成二十四小时制。</summary><article>当然可以，我们来把“七点一刻”和“下午四点半”转换为二十四小时制。
+
+---
+
+1. **七点一刻**  
+“七点一刻”就是 7:15，也就是晚上 7 点 15 分。  
+在二十四小时制中，仍然是 **</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>64</td><td>44</td><td>0</td><td>0.00</td><td>401.97</td></tr>
+<tr><td>当前词频</td><td>64</td><td>43</td><td>1</td><td>0.01</td><td>393.55</td></tr>
+<tr><td>连续匹配</td><td>64</td><td>46</td><td>-5</td><td>0.06</td><td>420.37</td></tr>
+<tr><td>两个线性头</td><td>64</td><td>39</td><td>2</td><td>3.56</td><td>359.44</td></tr>
+<tr><td>近邻 1 步</td><td>64</td><td>46</td><td>1</td><td>3.06</td><td>420.60</td></tr>
+<tr><td>近邻 2 步</td><td>64</td><td>46</td><td>-1</td><td>2.79</td><td>422.18</td></tr>
+<tr><td>近邻最多 7 步</td><td>64</td><td>45</td><td>0</td><td>2.91</td><td>412.44</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>14　两个背包，一个轻却没侧袋，一个略重但能放水瓶。每天骑车通勤，怎么选？说下理由。</summary><article>这个问题看似简单，实则涉及**实用主义、安全、效率与个人</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>16</td><td>12</td><td>0</td><td>0.00</td><td>112.81</td></tr>
+<tr><td>当前词频</td><td>16</td><td>12</td><td>1</td><td>0.00</td><td>112.71</td></tr>
+<tr><td>连续匹配</td><td>16</td><td>11</td><td>2</td><td>0.01</td><td>104.11</td></tr>
+<tr><td>两个线性头</td><td>16</td><td>13</td><td>0</td><td>1.10</td><td>123.21</td></tr>
+<tr><td>近邻 1 步</td><td>16</td><td>12</td><td>2</td><td>0.66</td><td>112.77</td></tr>
+<tr><td>近邻 2 步</td><td>16</td><td>11</td><td>2</td><td>0.61</td><td>104.28</td></tr>
+<tr><td>近邻最多 7 步</td><td>16</td><td>12</td><td>2</td><td>0.88</td><td>113.53</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>15　抓一下重点，设计稿已通过，文案待改，演示延到周四。</summary><article>重点总结如下：
+
+1. 设计稿已通过，确认可进入下一阶段。  
+2. 文案尚未完成，需尽快修改并提交。  
+3. 演示时间延期至周四。  
+
+行动建议：</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>48</td><td>33</td><td>0</td><td>0.00</td><td>299.04</td></tr>
+<tr><td>当前词频</td><td>48</td><td>32</td><td>0</td><td>0.01</td><td>292.05</td></tr>
+<tr><td>连续匹配</td><td>48</td><td>33</td><td>1</td><td>0.02</td><td>301.37</td></tr>
+<tr><td>两个线性头</td><td>48</td><td>31</td><td>2</td><td>2.94</td><td>284.08</td></tr>
+<tr><td>近邻 1 步</td><td>48</td><td>31</td><td>1</td><td>1.71</td><td>283.60</td></tr>
+<tr><td>近邻 2 步</td><td>48</td><td>32</td><td>2</td><td>1.36</td><td>292.61</td></tr>
+<tr><td>近邻最多 7 步</td><td>48</td><td>31</td><td>2</td><td>1.65</td><td>283.31</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>16　雨伞老往下滴水，咋办</summary><article>“雨伞老往下滴水”这句话听起来像是一个幽默或比喻性的</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>16</td><td>11</td><td>0</td><td>0.00</td><td>97.74</td></tr>
+<tr><td>当前词频</td><td>16</td><td>11</td><td>0</td><td>0.00</td><td>98.22</td></tr>
+<tr><td>连续匹配</td><td>16</td><td>12</td><td>0</td><td>0.01</td><td>106.84</td></tr>
+<tr><td>两个线性头</td><td>16</td><td>11</td><td>0</td><td>0.98</td><td>98.54</td></tr>
+<tr><td>近邻 1 步</td><td>16</td><td>9</td><td>0</td><td>0.65</td><td>80.83</td></tr>
+<tr><td>近邻 2 步</td><td>16</td><td>10</td><td>0</td><td>0.47</td><td>89.64</td></tr>
+<tr><td>近邻最多 7 步</td><td>16</td><td>10</td><td>0</td><td>0.57</td><td>89.53</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>17　I am boring 和 I am bored 用法差在哪儿，举个情境。</summary><article>这是一个非常好的问题！“I am boring” 和 “I am bored” 虽然看起来很相似，但它们的**用法完全不同**，意思也完全不同。我们来详细解释一下，并用具体情境帮助理解。
+
+</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>48</td><td>38</td><td>0</td><td>0.00</td><td>345.74</td></tr>
+<tr><td>当前词频</td><td>48</td><td>37</td><td>0</td><td>0.01</td><td>338.41</td></tr>
+<tr><td>连续匹配</td><td>48</td><td>41</td><td>-2</td><td>0.04</td><td>373.40</td></tr>
+<tr><td>两个线性头</td><td>48</td><td>37</td><td>0</td><td>3.75</td><td>341.14</td></tr>
+<tr><td>近邻 1 步</td><td>48</td><td>38</td><td>1</td><td>2.34</td><td>347.22</td></tr>
+<tr><td>近邻 2 步</td><td>48</td><td>37</td><td>1</td><td>2.13</td><td>339.88</td></tr>
+<tr><td>近邻最多 7 步</td><td>48</td><td>37</td><td>1</td><td>2.49</td><td>339.14</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>18　三件事得排个序，调光要在拍照前，布景又得在调光前。列出顺序并说明原因。</summary><article>我们来分析这三件事的逻辑关系：
+
+三件事是：
+
+1. 调光  
+2. 拍照  
+3. �</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>32</td><td>24</td><td>0</td><td>0.00</td><td>221.48</td></tr>
+<tr><td>当前词频</td><td>32</td><td>23</td><td>1</td><td>0.01</td><td>213.93</td></tr>
+<tr><td>连续匹配</td><td>32</td><td>24</td><td>-2</td><td>0.02</td><td>222.01</td></tr>
+<tr><td>两个线性头</td><td>32</td><td>24</td><td>0</td><td>2.31</td><td>222.94</td></tr>
+<tr><td>近邻 1 步</td><td>32</td><td>23</td><td>1</td><td>1.19</td><td>213.18</td></tr>
+<tr><td>近邻 2 步</td><td>32</td><td>23</td><td>1</td><td>1.25</td><td>215.01</td></tr>
+<tr><td>近邻最多 7 步</td><td>32</td><td>20</td><td>2</td><td>1.31</td><td>187.19</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>19　Draft a sign for a lift that only goes up to floor six.</summary><article>"**LIFT NOTICE**  \n\n⚠\u{fe0f} **LIFT ONLY GOES UP TO FLOOR 6** ⚠\u{fe0f}  \n\nPlease note: This lift does not serve floors above 6.  \nDo not select floors 7 or higher.  \n\nThank you for your cooperation!  \n\n— Maintenance Team 🚪✨"</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>64</td><td>47</td><td>0</td><td>0.00</td><td>425.97</td></tr>
+<tr><td>当前词频</td><td>64</td><td>47</td><td>0</td><td>0.01</td><td>430.52</td></tr>
+<tr><td>连续匹配</td><td>64</td><td>47</td><td>0</td><td>0.03</td><td>427.78</td></tr>
+<tr><td>两个线性头</td><td>64</td><td>48</td><td>0</td><td>4.81</td><td>439.20</td></tr>
+<tr><td>近邻 1 步</td><td>64</td><td>47</td><td>0</td><td>1.89</td><td>428.26</td></tr>
+<tr><td>近邻 2 步</td><td>64</td><td>47</td><td>0</td><td>1.75</td><td>430.03</td></tr>
+<tr><td>近邻最多 7 步</td><td>64</td><td>47</td><td>0</td><td>1.95</td><td>428.73</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>20　取件柜记录为东区三件、西区五件、东区两件。合并同区后给我一个 JSON 对象，省略说明。</summary><article>{"东区": 5, "西区": 5}</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>14</td><td>9</td><td>0</td><td>0.00</td><td>86.14</td></tr>
+<tr><td>当前词频</td><td>14</td><td>9</td><td>0</td><td>0.00</td><td>87.88</td></tr>
+<tr><td>连续匹配</td><td>14</td><td>11</td><td>-1</td><td>0.01</td><td>104.72</td></tr>
+<tr><td>两个线性头</td><td>14</td><td>10</td><td>-1</td><td>0.95</td><td>96.53</td></tr>
+<tr><td>近邻 1 步</td><td>14</td><td>9</td><td>0</td><td>0.64</td><td>87.12</td></tr>
+<tr><td>近邻 2 步</td><td>14</td><td>10</td><td>0</td><td>0.44</td><td>96.73</td></tr>
+<tr><td>近邻最多 7 步</td><td>14</td><td>10</td><td>0</td><td>0.61</td><td>96.59</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>21　橙子和橙色有啥关系</summary><article>“橙子”和“橙色”之间有着密切的联系，它们在名称上是“同源”的，关系可以总结为以下几点：
+
+### 1. 名称来源相同
+“橙子”这个名字，来源于</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>48</td><td>38</td><td>0</td><td>0.00</td><td>339.67</td></tr>
+<tr><td>当前词频</td><td>48</td><td>38</td><td>-1</td><td>0.01</td><td>342.34</td></tr>
+<tr><td>连续匹配</td><td>48</td><td>37</td><td>1</td><td>0.03</td><td>330.85</td></tr>
+<tr><td>两个线性头</td><td>48</td><td>39</td><td>-3</td><td>3.53</td><td>351.82</td></tr>
+<tr><td>近邻 1 步</td><td>48</td><td>39</td><td>0</td><td>2.41</td><td>350.38</td></tr>
+<tr><td>近邻 2 步</td><td>48</td><td>38</td><td>0</td><td>2.14</td><td>343.34</td></tr>
+<tr><td>近邻最多 7 步</td><td>48</td><td>38</td><td>0</td><td>2.32</td><td>341.63</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>22　Show SQL to count orders per city in a table named orders.</summary><article>To count the number of orders per city in a table named `orders`, assuming the table has a column `city` that stores the city name, you can</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>32</td><td>23</td><td>0</td><td>0.00</td><td>208.17</td></tr>
+<tr><td>当前词频</td><td>32</td><td>23</td><td>0</td><td>0.01</td><td>209.97</td></tr>
+<tr><td>连续匹配</td><td>32</td><td>22</td><td>0</td><td>0.01</td><td>200.22</td></tr>
+<tr><td>两个线性头</td><td>32</td><td>21</td><td>0</td><td>1.97</td><td>192.93</td></tr>
+<tr><td>近邻 1 步</td><td>32</td><td>23</td><td>0</td><td>1.08</td><td>209.16</td></tr>
+<tr><td>近邻 2 步</td><td>32</td><td>23</td><td>0</td><td>1.21</td><td>210.49</td></tr>
+<tr><td>近邻最多 7 步</td><td>32</td><td>23</td><td>0</td><td>1.17</td><td>209.94</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>23　展厅十点开门，我得提前半小时到，路上要四十分钟。几点走？</summary><article>展厅十点开门，你得提前半小时到，所以你需要在 **9:30** 到达。
+
+路上要四十分钟，说明你得在出发前40分钟到达出发点。
+
+我们来倒推一下：
+
+- 到达时间：9:30  
+- 路上</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>64</td><td>39</td><td>0</td><td>0.00</td><td>359.66</td></tr>
+<tr><td>当前词频</td><td>64</td><td>42</td><td>-2</td><td>0.01</td><td>391.74</td></tr>
+<tr><td>连续匹配</td><td>64</td><td>38</td><td>0</td><td>0.03</td><td>352.37</td></tr>
+<tr><td>两个线性头</td><td>64</td><td>40</td><td>0</td><td>3.78</td><td>372.57</td></tr>
+<tr><td>近邻 1 步</td><td>64</td><td>39</td><td>0</td><td>2.33</td><td>363.30</td></tr>
+<tr><td>近邻 2 步</td><td>64</td><td>39</td><td>0</td><td>2.08</td><td>363.47</td></tr>
+<tr><td>近邻最多 7 步</td><td>64</td><td>39</td><td>0</td><td>2.32</td><td>362.43</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>24　从订单串 AB7已付、CC8待付、DX2已付 中挑出已付编号。</summary><article>我们来一步一步分析题目：
+
+题目是：  
+从订单串 “AB7已付、CC8待付、DX2已付” 中挑出</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>32</td><td>21</td><td>0</td><td>0.00</td><td>192.31</td></tr>
+<tr><td>当前词频</td><td>32</td><td>21</td><td>1</td><td>0.01</td><td>194.57</td></tr>
+<tr><td>连续匹配</td><td>32</td><td>19</td><td>1</td><td>0.01</td><td>175.20</td></tr>
+<tr><td>两个线性头</td><td>32</td><td>21</td><td>0</td><td>1.84</td><td>193.79</td></tr>
+<tr><td>近邻 1 步</td><td>32</td><td>20</td><td>2</td><td>1.06</td><td>185.39</td></tr>
+<tr><td>近邻 2 步</td><td>32</td><td>20</td><td>2</td><td>1.00</td><td>185.28</td></tr>
+<tr><td>近邻最多 7 步</td><td>32</td><td>20</td><td>2</td><td>1.05</td><td>184.76</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>25　拍子总跟不上咋练</summary><article>“拍子总跟不上”是很多学习音乐、尤其是初学者在打拍子、节奏感训练中常见的问题。别担心，这其实是非常普遍的，只要方法对、坚持练习，就能逐步改善。下面是一套系统、实用的练习方法，帮助你提升节奏感和拍子</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>64</td><td>48</td><td>0</td><td>0.00</td><td>432.64</td></tr>
+<tr><td>当前词频</td><td>64</td><td>56</td><td>-1</td><td>0.01</td><td>507.04</td></tr>
+<tr><td>连续匹配</td><td>64</td><td>52</td><td>-3</td><td>0.05</td><td>469.30</td></tr>
+<tr><td>两个线性头</td><td>64</td><td>47</td><td>1</td><td>4.77</td><td>427.41</td></tr>
+<tr><td>近邻 1 步</td><td>64</td><td>48</td><td>0</td><td>3.29</td><td>436.61</td></tr>
+<tr><td>近邻 2 步</td><td>64</td><td>48</td><td>0</td><td>3.12</td><td>436.35</td></tr>
+<tr><td>近邻最多 7 步</td><td>64</td><td>48</td><td>0</td><td>3.43</td><td>435.69</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>26　Convert 2 h 15 min to seconds. Show the arithmetic.</summary><article>To convert **2 hours 15 minutes** to **seconds**, follow these</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>16</td><td>12</td><td>0</td><td>0.00</td><td>110.15</td></tr>
+<tr><td>当前词频</td><td>16</td><td>13</td><td>-1</td><td>0.00</td><td>120.26</td></tr>
+<tr><td>连续匹配</td><td>16</td><td>16</td><td>-1</td><td>0.01</td><td>145.93</td></tr>
+<tr><td>两个线性头</td><td>16</td><td>13</td><td>-1</td><td>0.97</td><td>119.40</td></tr>
+<tr><td>近邻 1 步</td><td>16</td><td>12</td><td>0</td><td>0.44</td><td>110.71</td></tr>
+<tr><td>近邻 2 步</td><td>16</td><td>12</td><td>0</td><td>0.48</td><td>111.07</td></tr>
+<tr><td>近邻最多 7 步</td><td>16</td><td>12</td><td>0</td><td>0.54</td><td>110.90</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>27　我写了循环往空列表里追加同一个字典，结果每一项都跟着变了。哪里出了问题？</summary><article>这是一个非常常见的 Python 问题！你提到“循环往空列表里追加同一个字典，结果每一项都跟着变了”，这说明你可能在**修改一个字典时，所有列表中的项都变了**，</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>48</td><td>27</td><td>0</td><td>0.00</td><td>246.74</td></tr>
+<tr><td>当前词频</td><td>48</td><td>27</td><td>0</td><td>0.01</td><td>250.35</td></tr>
+<tr><td>连续匹配</td><td>48</td><td>31</td><td>-1</td><td>0.03</td><td>284.86</td></tr>
+<tr><td>两个线性头</td><td>48</td><td>26</td><td>0</td><td>2.33</td><td>239.86</td></tr>
+<tr><td>近邻 1 步</td><td>48</td><td>27</td><td>0</td><td>1.63</td><td>249.95</td></tr>
+<tr><td>近邻 2 步</td><td>48</td><td>27</td><td>0</td><td>1.65</td><td>249.04</td></tr>
+<tr><td>近邻最多 7 步</td><td>48</td><td>27</td><td>0</td><td>2.02</td><td>249.35</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>28　能帮我改下这句吗，己经到家。</summary><article>当然可以！“己经到家”应该是“已经到家”的笔误。以下是几种更自然、更符合中文表达习惯的改写方式</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>32</td><td>21</td><td>0</td><td>0.00</td><td>191.09</td></tr>
+<tr><td>当前词频</td><td>32</td><td>21</td><td>1</td><td>0.01</td><td>192.73</td></tr>
+<tr><td>连续匹配</td><td>32</td><td>22</td><td>0</td><td>0.02</td><td>200.48</td></tr>
+<tr><td>两个线性头</td><td>32</td><td>22</td><td>1</td><td>2.10</td><td>201.90</td></tr>
+<tr><td>近邻 1 步</td><td>32</td><td>23</td><td>1</td><td>1.39</td><td>211.09</td></tr>
+<tr><td>近邻 2 步</td><td>32</td><td>23</td><td>1</td><td>1.46</td><td>210.54</td></tr>
+<tr><td>近邻最多 7 步</td><td>32</td><td>21</td><td>1</td><td>1.27</td><td>192.30</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>29　袋里只有黑白两色袜子，闭眼至少摸出多少只才能保证有两只同色？讲给孩子听。</summary><article>当然可以！我们来用一个简单、有趣的方式来讲给孩子听，就像讲故事一样：
+
+---
+
+🌟故事时间：小兔子找袜子 🌟
+
+有一天，小兔子在自己的小屋里发现了一个神奇的袜子袋。袋子里只有**黑袜子**和**白袜子**，</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>64</td><td>50</td><td>0</td><td>0.00</td><td>458.25</td></tr>
+<tr><td>当前词频</td><td>64</td><td>48</td><td>2</td><td>0.01</td><td>443.18</td></tr>
+<tr><td>连续匹配</td><td>64</td><td>47</td><td>1</td><td>0.04</td><td>431.65</td></tr>
+<tr><td>两个线性头</td><td>64</td><td>47</td><td>1</td><td>4.83</td><td>434.80</td></tr>
+<tr><td>近邻 1 步</td><td>64</td><td>44</td><td>5</td><td>3.03</td><td>407.82</td></tr>
+<tr><td>近邻 2 步</td><td>64</td><td>49</td><td>3</td><td>2.92</td><td>452.43</td></tr>
+<tr><td>近邻最多 7 步</td><td>64</td><td>43</td><td>3</td><td>3.34</td><td>398.34</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>30　“乒乓球拍卖完了”可能有两种意思，各自怎么断句？</summary><article>“乒乓球拍卖完了”这句话看似简单，但确实可以有不同理解，</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>16</td><td>11</td><td>0</td><td>0.00</td><td>101.53</td></tr>
+<tr><td>当前词频</td><td>16</td><td>10</td><td>1</td><td>0.00</td><td>93.98</td></tr>
+<tr><td>连续匹配</td><td>16</td><td>11</td><td>1</td><td>0.01</td><td>101.42</td></tr>
+<tr><td>两个线性头</td><td>16</td><td>10</td><td>1</td><td>0.77</td><td>92.88</td></tr>
+<tr><td>近邻 1 步</td><td>16</td><td>12</td><td>-1</td><td>0.79</td><td>111.37</td></tr>
+<tr><td>近邻 2 步</td><td>16</td><td>12</td><td>0</td><td>0.76</td><td>110.88</td></tr>
+<tr><td>近邻最多 7 步</td><td>16</td><td>12</td><td>0</td><td>0.74</td><td>111.11</td></tr>
+</tbody></table></section>
+</details>
+<details><summary>31　Open a short mystery with a missing violin and a ticket stub.</summary><article>The rain tapped a steady rhythm on the windowpane of the old conservatory, the kind of quiet that makes you listen harder.  
+
+Eleanor Vance sat cross-legged on the floor, the worn velvet of the grand piano bench beneath her.</article>
+<section><table><thead><tr><th>配置</th><th>输出 token</th><th>完整前向</th><th>首猜净增</th><th>平均预测 ms</th><th>平均总耗时 ms</th></tr></thead><tbody>
+<tr><td>现有引擎</td><td>48</td><td>40</td><td>0</td><td>0.00</td><td>361.82</td></tr>
+<tr><td>当前词频</td><td>48</td><td>39</td><td>1</td><td>0.01</td><td>356.35</td></tr>
+<tr><td>连续匹配</td><td>48</td><td>43</td><td>-2</td><td>0.02</td><td>389.33</td></tr>
+<tr><td>两个线性头</td><td>48</td><td>39</td><td>1</td><td>3.60</td><td>356.06</td></tr>
+<tr><td>近邻 1 步</td><td>48</td><td>40</td><td>0</td><td>1.43</td><td>364.22</td></tr>
+<tr><td>近邻 2 步</td><td>48</td><td>40</td><td>0</td><td>1.38</td><td>363.85</td></tr>
+<tr><td>近邻最多 7 步</td><td>48</td><td>40</td><td>0</td><td>1.34</td><td>363.77</td></tr>
+</tbody></table></section>
+</details>
+</html>

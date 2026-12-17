@@ -1,0 +1,16 @@
+const fs=require('node:fs'),crypto=require('node:crypto'),assert=require('node:assert/strict'),cp=require('node:child_process');
+const src='output/cpu-main-replay',dir='docs/benchmark/records/cpu-main-replay-20261217';
+const check=path=>cp.execFileSync('node',['tools/cpu-main-replay/check.cjs',path],{encoding:'utf8'});
+const verified=check(src);
+const sha=f=>crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+assert.equal(sha(src+'/bench-src/examples/replay.rs'),JSON.parse(fs.readFileSync(src+'/baseline.json','utf8')).adapter);
+assert.equal(sha(src+'/target/release/examples/replay.exe'),fs.readFileSync(src+'/binary.txt','utf8').trim().toLowerCase());
+fs.mkdirSync(dir);
+for(const f of ['baseline.json','replay.tsv','binary.txt','timing.txt','summary.json','runtime.log','build.log'])fs.copyFileSync(src+'/'+f,dir+'/'+f,fs.constants.COPYFILE_EXCL);
+fs.copyFileSync(src+'/bench-src/examples/replay.rs',dir+'/replay.rs');
+fs.writeFileSync(dir+'/.gitignore','!*.log\n');
+fs.writeFileSync(dir+'/.gitattributes','* -text\n');
+const files=[dir,'tools/cpu-main-replay'].flatMap(p=>fs.readdirSync(p).map(f=>p+'/'+f));
+fs.writeFileSync(dir+'/sha256.txt',files.sort().map(f=>sha(f)+'  '+f).join('\n')+'\n');
+assert.equal(check(dir),verified);
+console.log(verified);
