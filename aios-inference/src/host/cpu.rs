@@ -612,7 +612,7 @@ impl Pool {
     ///   Ryzen 9, or P-cores on Intel hybrid): ZERO cross-CCD sync, max boost, faster decode!
     /// - Compute-bound prefill & high-concurrency (`batch >= 4`) fires ALL configured cores!
     #[inline]
-    fn dispatch_threads(&self, batch: usize) -> usize {
+    pub(super) fn dispatch_threads(&self, batch: usize) -> usize {
         if batch <= 3 && self.primary_cap >= 4 && self.threads() > self.primary_cap {
             self.primary_cap
         } else {
@@ -873,6 +873,8 @@ impl Pool {
         act: &[Activation],
         out: &mut [f32],
     ) {
+        let session = super::transposed::Session::start(&[mat], act.len(), 0);
+        let code = session.codes[0];
         let groups = mat.groups();
         let rows = mat.rows();
         let tile = mat.tile_size();
@@ -882,7 +884,7 @@ impl Pool {
             .min(groups.div_ceil(4))
             .min(tiles.max(1));
         if n <= 1 {
-            super::transposed::run_groups(mat, 0, groups, act, out, rows);
+            super::transposed::dispatch(mat, 0, groups, act, out, rows, code);
             return;
         }
         let out_ptr = out.as_mut_ptr() as usize;
@@ -893,7 +895,7 @@ impl Pool {
             if g0 < g1 {
                 let out_slice =
                     unsafe { std::slice::from_raw_parts_mut(out_ptr as *mut f32, out_len) };
-                super::transposed::run_groups(mat, g0, g1, act, out_slice, rows);
+                super::transposed::dispatch(mat, g0, g1, act, out_slice, rows, code);
             }
         });
     }
@@ -905,6 +907,8 @@ impl Pool {
         dest: &mut [&mut [f32]; K],
     ) {
         let batch = act.len();
+        let session = super::transposed::Session::start(&matrices, batch, 1);
+        let codes = session.codes;
         let total_groups: usize = matrices.iter().map(|m| m.groups()).sum();
         let n = self.dispatch_threads(batch).min(total_groups.div_ceil(4));
         let mut ptrs = [0usize; K];
@@ -925,13 +929,14 @@ impl Pool {
                 if lo < hi {
                     let out_slice =
                         unsafe { std::slice::from_raw_parts_mut(ptrs[k] as *mut f32, lens[k]) };
-                    super::transposed::run_groups(
+                    super::transposed::dispatch(
                         mat,
                         lo - base,
                         hi - base,
                         act,
                         out_slice,
                         mat.rows(),
+                        codes.get(k).copied().unwrap_or(0),
                     );
                 }
                 base += mg;
@@ -946,10 +951,12 @@ impl Pool {
         up: &super::transposed::Transposed,
         out: &mut [f32],
     ) {
+        let session = super::transposed::Session::start(&[gate, up], act.len(), 2);
+        let code = session.codes[0];
         let groups = gate.groups();
         let n = self.dispatch_threads(act.len()).min(groups.div_ceil(4));
         if n <= 1 {
-            super::transposed::run_swiglu_groups(gate, up, 0, groups, act, out);
+            super::transposed::dispatch_pair(gate, up, 0, groups, act, out, code);
             return;
         }
         let out_ptr = out.as_mut_ptr() as usize;
@@ -960,11 +967,42 @@ impl Pool {
             if g0 < g1 {
                 let out_slice =
                     unsafe { std::slice::from_raw_parts_mut(out_ptr as *mut f32, out_len) };
-                super::transposed::run_swiglu_groups(gate, up, g0, g1, act, out_slice);
+                super::transposed::dispatch_pair(gate, up, g0, g1, act, out_slice, code);
             }
         });
     }
 
+    pub(super) fn shared_pick(
+        &mut self,
+        act: &[Activation],
+        emb: &super::transposed::Transposed,
+    ) -> [u32; 64] {
+        let groups = emb.groups();
+        let n = self.dispatch_threads(act.len()).min(groups.div_ceil(16));
+        assert!(n > 0 && n <= 64 && act.len() <= 64);
+        // Each worker owns one local top-1 per output. Reduce only after scope joins.
+        let mut local = vec![[(f32::NEG_INFINITY, u32::MAX); 64]; n];
+        let ptr = local.as_mut_ptr() as usize;
+        self.scope(n, |tid, nt| {
+            let best = unsafe { &mut *(ptr as *mut [(f32, u32); 64]).add(tid) };
+            super::transposed::shared_pick(
+                emb,
+                groups * tid / nt,
+                groups * (tid + 1) / nt,
+                act,
+                best,
+            );
+        });
+        let mut out = [(f32::NEG_INFINITY, u32::MAX); 64];
+        for part in local {
+            for (b, &(val, id)) in out.iter_mut().zip(&part).take(act.len()) {
+                if val > b.0 || (val == b.0 && id < b.1) {
+                    *b = (val, id);
+                }
+            }
+        }
+        out.map(|b| if b.1 == u32::MAX { 0 } else { b.1 })
+    }
     pub(super) fn run_pick_transposed(
         &mut self,
         act: &[Activation],

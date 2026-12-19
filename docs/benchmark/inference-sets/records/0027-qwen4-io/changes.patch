@@ -1,0 +1,736 @@
+diff --git a/aios-inference/examples/qwen4/expert.rs b/aios-inference/examples/qwen4/expert.rs
+new file mode 100644
+index 0000000..7ec80d8
+--- /dev/null
++++ b/aios-inference/examples/qwen4/expert.rs
+@@ -0,0 +1,131 @@
++//! Bounded, reusable expert storage. A read owns its buffer until completion.
++//! Eight demand lanes and two speculative lanes. Only the router chooses outputs.
++use super::{q8, weights::read_at};
++use std::{
++    fs::File,
++    sync::{
++        Arc,
++        mpsc::{self, Receiver, SyncSender},
++    },
++    thread,
++    time::Instant,
++};
++pub const GATE: usize = 1024 * 2176;
++pub const DOWN: usize = 2048 * 544;
++const PAGE: usize = 4096;
++
++struct Buffer(Vec<u8>);
++impl Buffer {
++    fn empty(size: usize) -> Self {
++        Self(vec![0; size + PAGE - 1])
++    }
++    fn slice(&self) -> &[u8] {
++        let offset = self.0.as_ptr().align_offset(PAGE);
++        &self.0[offset..offset + self.0.len() + 1 - PAGE]
++    }
++    fn fill(&mut self, file: &File, id: usize) {
++        let offset = self.0.as_ptr().align_offset(PAGE);
++        let size = self.0.len() + 1 - PAGE;
++        read_at(file, (id * size) as u64, &mut self.0[offset..offset + size]);
++    }
++}
++
++pub struct Expert {
++    pub id: usize,
++    gate: Buffer,
++    down: Buffer,
++}
++impl Expert {
++    pub fn parallel(&self, x: &[f32], pool: &mut super::Pool) -> Vec<f32> {
++        let a = q8::mv(pool, self.gate.slice(), x);
++        let mut mid = [0.; 512];
++        for j in 0..512 {
++            mid[j] = super::model::silu(a[j]) * a[j + 512]
++        }
++        q8::mv(pool, self.down.slice(), &mid)
++    }
++    pub fn run(&self, x: &[f32]) -> Vec<f32> {
++        let a = q8::rows(self.gate.slice(), x);
++        let mut mid = [0.; 512];
++        for j in 0..512 {
++            mid[j] = super::model::silu(a[j]) * a[j + 512]
++        }
++        q8::rows(self.down.slice(), &mid)
++    }
++}
++
++struct Job {
++    file: Arc<File>,
++    id: usize,
++    buf: Buffer,
++}
++struct Lane {
++    tx: SyncSender<Job>,
++    rx: Receiver<(Buffer, f64)>,
++}
++impl Lane {
++    fn new() -> Self {
++        let (tx, jobs) = mpsc::sync_channel::<Job>(1);
++        let (done, rx) = mpsc::sync_channel(1);
++        thread::spawn(move || {
++            while let Ok(mut job) = jobs.recv() {
++                let start = Instant::now();
++                job.buf.fill(&job.file, job.id);
++                if done
++                    .send((job.buf, start.elapsed().as_secs_f64() * 1000.))
++                    .is_err()
++                {
++                    break;
++                }
++            }
++        });
++        Self { tx, rx }
++    }
++}
++pub struct Readers {
++    lanes: [[Lane; 2]; 10],
++    pub spare: Vec<Expert>,
++}
++impl Readers {
++    pub fn new() -> Self {
++        Self {
++            lanes: std::array::from_fn(|_| std::array::from_fn(|_| Lane::new())),
++            spare: Vec::new(),
++        }
++    }
++    pub fn start(&self, i: usize, files: &[Arc<File>; 2], id: usize, old: Option<Expert>) {
++        let buffers = match old {
++            Some(e) => [e.gate, e.down],
++            None => [Buffer::empty(GATE), Buffer::empty(DOWN)],
++        };
++        for (k, buf) in buffers.into_iter().enumerate() {
++            self.lanes[i][k]
++                .tx
++                .send(Job {
++                    file: files[k].clone(),
++                    id,
++                    buf,
++                })
++                .unwrap();
++        }
++    }
++    pub fn finish(&self, i: usize, id: usize) -> (Expert, f64) {
++        let (gate, t1) = self.lanes[i][0].rx.recv().unwrap();
++        let (down, t2) = self.lanes[i][1].rx.recv().unwrap();
++        (Expert { id, gate, down }, t1.max(t2))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn direct_reads_are_page_aligned() {
++        for n in [GATE, DOWN] {
++            let b = Buffer::empty(n);
++            assert_eq!(b.slice().len(), n);
++            assert_eq!(n % PAGE, 0);
++            assert_eq!(b.slice().as_ptr().align_offset(PAGE), 0);
++        }
++    }
++}
+diff --git a/aios-inference/examples/qwen4/main.rs b/aios-inference/examples/qwen4/main.rs
+index e0872c1..c5fda04 100644
+--- a/aios-inference/examples/qwen4/main.rs
++++ b/aios-inference/examples/qwen4/main.rs
+@@ -11,6 +11,7 @@ use std::{
+     path::Path,
+     time::Instant,
+ };
++mod expert;
+ mod model;
+ mod q8;
+ mod weights;
+@@ -34,16 +35,21 @@ fn main() {
+         "verify" => weights::verify(dest, &index),
+         "decode" => {
+             let cap: usize = args.get(4).map_or(48, |s| s.parse().unwrap());
+-            assert!(cap <= 64);
++            assert!(cap <= 96);
+             let mut decoder = model::Decoder {
+                 w: weights::Weights::load(root, dest, &index),
+-                pool: Pool::new(8).unwrap(),
++                pool: Pool::new(std::env::var("AIOS_Q4_THREADS").map_or(8, |s| s.parse().unwrap()))
++                    .unwrap(),
++                readers: expert::Readers::new(),
+                 cap,
+                 caches: std::array::from_fn(|_| Default::default()),
+             };
+             println!(
+-                "loaded_ms={:.3} cap={cap}",
+-                start.elapsed().as_secs_f64() * 1000.
++                "loaded_ms={:.3} cap={cap} threads={} direct={} wide={}",
++                start.elapsed().as_secs_f64() * 1000.,
++                decoder.pool.threads(),
++                std::env::var_os("AIOS_Q4_BUFFERED").is_none(),
++                cfg!(target_feature = "avx512f")
+             );
+             for line in std::io::stdin().lines() {
+                 let line = line.unwrap();
+@@ -72,12 +78,17 @@ fn main() {
+                     let elapsed = t.elapsed().as_secs_f64();
+                     let dt = before.elapsed().as_secs_f64();
+                     println!(
+-                        "pos={pos} ms={:.3} misses={} moe_ms={:.3} slow_reads_ms={:.3} head_ms={:.3} next={next}",
++                        "pos={pos} ms={:.3} misses={} moe_ms={:.3} slow_reads_ms={:.3} head_ms={:.3} wait_ms={:.3} dispatch_ms={:.3} predict_ms={:.3} guesses={} correct={} next={next}",
+                         dt * 1000.,
+                         stats.misses,
+                         stats.moe_ms,
+                         stats.io_ms,
+-                        stats.head_ms
++                        stats.head_ms,
++                        stats.wait_ms,
++                        stats.dispatch_ms,
++                        stats.predict_ms,
++                        stats.guesses,
++                        stats.correct
+                     );
+                     if pos + 1 >= n {
+                         first.get_or_insert(elapsed);
+diff --git a/aios-inference/examples/qwen4/model.rs b/aios-inference/examples/qwen4/model.rs
+index 83c97fb..978ff41 100644
+--- a/aios-inference/examples/qwen4/model.rs
++++ b/aios-inference/examples/qwen4/model.rs
+@@ -1,6 +1,8 @@
+ use super::{
+-    Instant, Pool, q8,
+-    weights::{Weights, read_at},
++    Instant, Pool,
++    expert::{Expert, Readers},
++    q8,
++    weights::Weights,
+ };
+ use std::{collections::VecDeque, sync::OnceLock};
+ type V = Vec<f32>;
+@@ -10,7 +12,7 @@ fn dot(x: &[f32], y: &[f32]) -> f32 {
+ fn sigmoid(x: f32) -> f32 {
+     1. / (1. + (-x).exp())
+ }
+-fn silu(x: f32) -> f32 {
++pub(super) fn silu(x: f32) -> f32 {
+     x * sigmoid(x)
+ }
+ // Unlike the other RMSNorms, the delta output scale is stored directly.
+@@ -64,11 +66,7 @@ pub struct State {
+     rec: V,
+     kv: Vec<(V, V)>,
+ }
+-struct Expert {
+-    id: usize,
+-    gate: Vec<u8>,
+-    down: Vec<u8>,
+-}
++
+ #[derive(Default)]
+ pub struct Cache {
+     lru: VecDeque<Expert>,
+@@ -79,6 +77,11 @@ pub struct Stats {
+     pub moe_ms: f64,
+     pub io_ms: f64,
+     pub head_ms: f64,
++    pub wait_ms: f64,
++    pub dispatch_ms: f64,
++    pub predict_ms: f64,
++    pub guesses: usize,
++    pub correct: usize,
+ }
+ 
+ struct Layer<'a> {
+@@ -100,10 +103,17 @@ impl Layer<'_> {
+         for v in &mut a {
+             *v = silu(*v * 0.25)
+         }
+-        let gates = self.mv(&format!("{k}.input_mix_weight_up"), &a);
++        let weights = &self.w.matrices[&format!("{}{k}.input_mix_weight_up.weight", self.prefix)];
++        let gates = q8::mv_post(self.pool, weights, &a, |base, part| {
++            for (v, &h) in part.iter_mut().zip(&h[base..]) {
++                *v = sigmoid(*v) * h * 0.25
++            }
++        });
+         let mut mixed = vec![0.; 2048];
+-        for i in 0..8192 {
+-            mixed[i % 2048] += sigmoid(gates[i]) * h[i] * 0.25
++        for stream in gates.chunks_exact(2048) {
++            for (y, &v) in mixed.iter_mut().zip(stream) {
++                *y += v
++            }
+         }
+         let mut inj = vec![];
+         if inject {
+@@ -143,9 +153,10 @@ impl Layer<'_> {
+         let z = self.mv("linear_attn.in_proj_z", x);
+         let a = self.mv("linear_attn.in_proj_a", x);
+         let b = self.mv("linear_attn.in_proj_b", x);
+-        let bias = self.vector("linear_attn.dt_bias");
+-        let log = self.vector("linear_attn.A_log");
+-        let w = self.vector("linear_attn.norm.weight");
++        let vec = |k| &self.w.vectors[&format!("{}linear_attn.{k}", self.prefix)];
++        let bias = vec("dt_bias");
++        let log = vec("A_log");
++        let w = vec("norm.weight");
+         for head in qkv[..4096].chunks_mut(128) {
+             let r = (dot(head, head) + 1e-6).sqrt().recip();
+             for v in head {
+@@ -154,33 +165,45 @@ impl Layer<'_> {
+         }
+         st.rec.resize(32 * 128 * 128, 0.);
+         let mut out = vec![0.; 4096];
+-        for (i, state) in st.rec.chunks_exact_mut(128 * 128).enumerate() {
+-            let start = (i / 2) * 128;
+-            let q = &qkv[start..start + 128];
+-            let k = &qkv[2048 + start..2048 + start + 128];
+-            let dt = a[i] + bias[i];
+-            let decay = (-log[i].exp() * (dt.max(0.) + (-dt.abs()).exp().ln_1p())).exp();
+-            let mut delta = [0f32; 128];
+-            for (row, &ki) in state.chunks_exact_mut(128).zip(k) {
+-                for j in 0..128 {
+-                    row[j] *= decay;
+-                    delta[j] += ki * row[j]
++        let chunk = 32usize.div_ceil(self.pool.threads());
++        let parts: Vec<_> = st
++            .rec
++            .chunks_mut(chunk * 128 * 128)
++            .zip(out.chunks_mut(chunk * 128))
++            .map(std::sync::Mutex::new)
++            .collect();
++        self.pool.scope(parts.len(), |tid, _| {
++            let mut pair = parts[tid].lock().unwrap();
++            let (states, dst) = &mut *pair;
++            for (local, state) in states.chunks_exact_mut(128 * 128).enumerate() {
++                let i = tid * chunk + local;
++                let start = (i / 2) * 128;
++                let q = &qkv[start..start + 128];
++                let k = &qkv[2048 + start..2048 + start + 128];
++                let dt = a[i] + bias[i];
++                let decay = (-log[i].exp() * (dt.max(0.) + (-dt.abs()).exp().ln_1p())).exp();
++                let mut delta = [0f32; 128];
++                for (row, &ki) in state.chunks_exact_mut(128).zip(k) {
++                    for j in 0..128 {
++                        row[j] *= decay;
++                        delta[j] += ki * row[j]
++                    }
+                 }
+-            }
+-            let beta = sigmoid(b[i]);
+-            for j in 0..128 {
+-                delta[j] = (qkv[4096 + i * 128 + j] - delta[j]) * beta
+-            }
+-            let y = &mut out[128 * i..128 * i + 128];
+-            for (r, row) in state.chunks_exact_mut(128).enumerate() {
+-                let qr = q[r] / 128f32.sqrt();
++                let beta = sigmoid(b[i]);
+                 for j in 0..128 {
+-                    row[j] += k[r] * delta[j];
+-                    y[j] += qr * row[j]
++                    delta[j] = (qkv[4096 + i * 128 + j] - delta[j]) * beta
++                }
++                let y = &mut dst[128 * local..128 * local + 128];
++                for (r, row) in state.chunks_exact_mut(128).enumerate() {
++                    let qr = q[r] / 128f32.sqrt();
++                    for j in 0..128 {
++                        row[j] += k[r] * delta[j];
++                        y[j] += qr * row[j]
++                    }
+                 }
++                gate_delta(y, w, &z[i * 128..i * 128 + 128]);
+             }
+-            gate_delta(y, w, &z[i * 128..i * 128 + 128]);
+-        }
++        });
+         self.mv("linear_attn.out_proj", &out)
+     }
+     fn attention(&mut self, st: &mut State, x: &[f32]) -> V {
+@@ -230,6 +253,8 @@ impl Layer<'_> {
+         layer: usize,
+         x: &[f32],
+         cache: &mut Cache,
++        readers: &mut Readers,
++        guesses: &[usize],
+         cap: usize,
+         stats: &mut Stats,
+     ) -> V {
+@@ -240,6 +265,42 @@ impl Layer<'_> {
+         ids.truncate(8);
+         let mut scores: V = ids.iter().map(|&id| logits[id]).collect();
+         softmax(&mut scores);
++        // Remove every hit before recycling LRU buffers. Otherwise a miss
++        // could evict a later hit from this same route.
++        let mut selected: [Option<Expert>; 8] = std::array::from_fn(|i| {
++            let p = cache.lru.iter().position(|e| e.id == ids[i])?;
++            cache.lru.remove(p)
++        });
++        let mut hits = Vec::with_capacity(8);
++        let mut misses = Vec::with_capacity(8);
++        for i in 0..8 {
++            if selected[i].is_some() {
++                hits.push(i)
++            } else {
++                misses.push(i)
++            }
++        }
++        stats.misses += misses.len();
++        stats.correct += misses
++            .iter()
++            .filter(|&&i| guesses.contains(&ids[i]))
++            .count();
++        stats.guesses += guesses.len();
++        let mut spare = cap.saturating_sub(cache.lru.len() + hits.len());
++        for &i in &misses {
++            if guesses.contains(&ids[i]) {
++                continue;
++            }
++            let old = if spare > 0 {
++                spare -= 1;
++                None
++            } else {
++                cache.lru.pop_back()
++            };
++            let now = Instant::now();
++            readers.start(i, &self.w.experts[layer][i], ids[i], old);
++            stats.dispatch_ms += now.elapsed().as_secs_f64() * 1000.;
++        }
+         let mut gate = self.mv("mlp.shared_expert.gate_proj", x);
+         let up = self.mv("mlp.shared_expert.up_proj", x);
+         for j in 0..512 {
+@@ -250,49 +311,61 @@ impl Layer<'_> {
+         for v in &mut y {
+             *v *= scale
+         }
+-        let mut selected = Vec::new();
+-        let mut missing = Vec::new();
+-        for &id in &ids {
+-            let found = cache
+-                .lru
+-                .iter()
+-                .position(|e| e.id == id)
+-                .map(|i| cache.lru.remove(i).unwrap());
+-            missing.push(found.is_none());
+-            selected.push(found);
+-        }
+-        let files = &self.w.experts[layer];
+-        let results: [OnceLock<_>; 8] = std::array::from_fn(|_| OnceLock::new());
+-        self.pool.scope(8, |tid, n| {
+-            for i in (tid..8).step_by(n) {
+-                let now = Instant::now();
+-                let loaded = if missing[i] {
+-                    let id = ids[i];
+-                    let mut gate = vec![0; 1024 * 2176];
+-                    let mut down = vec![0; 2048 * 544];
+-                    read_at(&files[i][0], (id * gate.len()) as u64, &mut gate);
+-                    read_at(&files[i][1], (id * down.len()) as u64, &mut down);
+-                    Some(Expert { id, gate, down })
+-                } else {
+-                    None
+-                };
+-                let io = now.elapsed().as_secs_f64() * 1000.;
+-                let e = selected[i].as_ref().or(loaded.as_ref()).unwrap();
+-                let a = q8::rows(&e.gate, x);
+-                let act: V = (0..512).map(|j| silu(a[j]) * a[j + 512]).collect();
+-                let v = q8::rows(&e.down, &act);
+-                results[i].set((loaded, v, io)).ok().unwrap();
++        let results: [OnceLock<V>; 8] = std::array::from_fn(|_| OnceLock::new());
++        let run = |selected: &[Option<Expert>; 8], indices: &[usize], pool: &mut Pool| {
++            if indices.is_empty() {
++                return;
+             }
+-        });
++            pool.scope(indices.len(), |tid, n| {
++                for &i in indices.iter().skip(tid).step_by(n) {
++                    results[i].get_or_init(|| selected[i].as_ref().unwrap().run(x));
++                }
++            });
++        };
++        run(&selected, &hits, self.pool);
+         let mut slowest = 0f64;
+-        for (i, result) in results.into_iter().enumerate() {
+-            let (new, v, io) = result.into_inner().unwrap();
+-            slowest = slowest.max(io);
+-            stats.misses += new.is_some() as usize;
++        for (lane, &id) in guesses.iter().enumerate() {
++            let wait = Instant::now();
++            let (e, ms) = readers.finish(8 + lane, id);
++            stats.wait_ms += wait.elapsed().as_secs_f64() * 1000.;
++            slowest = slowest.max(ms);
++            if let Some(i) = ids.iter().position(|&actual| actual == id) {
++                selected[i] = Some(e);
++
++                if spare > 0 {
++                    spare -= 1
++                } else if let Some(old) = cache.lru.pop_back() {
++                    readers.spare.push(old)
++                }
++            } else {
++                readers.spare.push(e)
++            }
++        }
++
++        let wait = Instant::now();
++        for &i in &misses {
++            if selected[i].is_some() {
++                continue;
++            }
++            let (expert, ms) = readers.finish(i, ids[i]);
++            slowest = slowest.max(ms);
++            selected[i] = Some(expert);
++        }
++        stats.wait_ms += wait.elapsed().as_secs_f64() * 1000.;
++        if misses.len() <= 2 {
++            for &i in &misses {
++                results[i].get_or_init(|| selected[i].as_ref().unwrap().parallel(x, self.pool));
++            }
++        } else {
++            run(&selected, &misses, self.pool);
++        }
++        // Reduce in router order regardless of file completion order.
++        for (i, (res, expert)) in results.into_iter().zip(selected).enumerate() {
++            let v = res.into_inner().unwrap();
+             for j in 0..2048 {
+                 y[j] += v[j] * scores[i]
+             }
+-            cache.lru.push_front(selected[i].take().or(new).unwrap());
++            cache.lru.push_front(expert.unwrap());
+         }
+         cache.lru.truncate(cap);
+         stats.io_ms += slowest;
+@@ -312,6 +385,7 @@ pub struct Decoder {
+     pub w: Weights,
+     pub pool: Pool,
+     pub cap: usize,
++    pub readers: Readers,
+     pub caches: [Cache; 40],
+ }
+ impl Decoder {
+@@ -333,6 +407,28 @@ impl Decoder {
+             if i == 1 {
+                 layer.ple(st, &mut x, ids)
+             }
++            let mut guesses: Vec<usize> = Vec::new();
++            // Predict from the residual *before* attention. Never reuse these
++            // scores for the output: moe() recomputes the exact route.
++            if predict && i > 1 && self.cap >= 8 {
++                let before = Instant::now();
++                let (input, _) = layer.mix("mlp_hyper_connection", &x, false);
++                let logits = layer.mv("mlp.gate", &input);
++                guesses.extend(0..256);
++                guesses.select_nth_unstable_by(8, |&a, &b| logits[b].total_cmp(&logits[a]));
++                guesses.truncate(8);
++                guesses.retain(|id| !self.caches[i].lru.iter().any(|e| e.id == *id));
++                guesses.sort_unstable_by(|&a, &b| logits[b].total_cmp(&logits[a]));
++                guesses.truncate(2);
++                stats.predict_ms += before.elapsed().as_secs_f64() * 1000.;
++                let now = Instant::now();
++                for (lane, &id) in guesses.iter().enumerate() {
++                    let old = self.readers.spare.pop();
++                    self.readers
++                        .start(8 + lane, &self.w.experts[i][8 + lane], id, old);
++                }
++                stats.dispatch_ms += now.elapsed().as_secs_f64() * 1000.;
++            }
+             let (a, g) = layer.mix("attn_hyper_connection", &x, true);
+             let y = if i % 4 == 3 {
+                 layer.attention(st, &a)
+@@ -341,7 +437,15 @@ impl Decoder {
+             };
+             inject(&mut x, &y, &g);
+             let (a, g) = layer.mix("mlp_hyper_connection", &x, true);
+-            let y = layer.moe(i, &a, &mut self.caches[i], self.cap, stats);
++            let y = layer.moe(
++                i,
++                &a,
++                &mut self.caches[i],
++                &mut self.readers,
++                &guesses,
++                self.cap,
++                stats,
++            );
+             inject(&mut x, &y, &g);
+         }
+         if !predict {
+diff --git a/aios-inference/examples/qwen4/q8.rs b/aios-inference/examples/qwen4/q8.rs
+index 55379c1..17c622c 100644
+--- a/aios-inference/examples/qwen4/q8.rs
++++ b/aios-inference/examples/qwen4/q8.rs
+@@ -26,8 +26,9 @@ pub fn pack(src: &[u8], dst: &mut [u8]) {
+ }
+ 
+ use super::Pool;
+-use std::sync::OnceLock;
++use std::sync::Mutex;
+ 
++#[cfg(any(test, not(target_feature = "avx512f")))]
+ #[target_feature(enable = "avx2,f16c,fma")]
+ unsafe fn dot(w: &[u8], x: &[f32]) -> f32 {
+     // Each iteration reads four groups of 8 int8 weights and 32 f32 inputs.
+@@ -58,31 +59,91 @@ unsafe fn dot(w: &[u8], x: &[f32]) -> f32 {
+     }
+ }
+ 
++// Keep the four AVX2 accumulation chains and final sum order unchanged.
++#[cfg(target_feature = "avx512f")]
++#[inline]
++unsafe fn wide_dot(w: &[u8], x: &[f32]) -> f32 {
++    unsafe {
++        let mut lo = _mm512_setzero_ps();
++        let mut hi = lo;
++        for (b, v) in w.chunks_exact(34).zip(x.chunks_exact(32)) {
++            let scale = _mm512_set1_ps(_mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(
++                u16::from_le_bytes([b[0], b[1]]) as i32,
++            ))));
++            let q = |i: usize| {
++                _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(_mm_loadu_si128(
++                    b.as_ptr().add(i).cast(),
++                )))
++            };
++            lo = _mm512_fmadd_ps(_mm512_mul_ps(q(2), scale), _mm512_loadu_ps(v.as_ptr()), lo);
++            hi = _mm512_fmadd_ps(
++                _mm512_mul_ps(q(18), scale),
++                _mm512_loadu_ps(v.as_ptr().add(16)),
++                hi,
++            );
++        }
++        let fold = |v| {
++            _mm256_add_ps(
++                _mm512_castps512_ps256(v),
++                _mm256_castpd_ps(_mm512_extractf64x4_pd::<1>(_mm512_castps_pd(v))),
++            )
++        };
++        let mut sums = [0.; 8];
++        _mm256_storeu_ps(sums.as_mut_ptr(), _mm256_add_ps(fold(lo), fold(hi)));
++        sums.iter().sum()
++    }
++}
++fn project(w: &[u8], x: &[f32], out: &mut [f32]) {
++    assert!(!x.is_empty() && x.len() % 32 == 0);
++    let stride = x.len() / 32 * 34;
++    assert_eq!(w.len(), stride * out.len());
++    for (y, row) in out.iter_mut().zip(w.chunks_exact(stride)) {
++        #[cfg(target_feature = "avx512f")]
++        {
++            *y = unsafe { wide_dot(row, x) };
++        }
++        #[cfg(not(target_feature = "avx512f"))]
++        {
++            *y = unsafe { dot(row, x) };
++        }
++    }
++}
+ pub fn rows(w: &[u8], x: &[f32]) -> Vec<f32> {
+     assert!(!x.is_empty() && x.len() % 32 == 0);
+     let stride = x.len() / 32 * 34;
+     assert_eq!(w.len() % stride, 0);
+-    // main checks the required CPU features before running the decoder.
+-    w.chunks_exact(stride)
+-        .map(|row| unsafe { dot(row, x) })
+-        .collect()
++    let mut out = vec![0.; w.len() / stride];
++    project(w, x, &mut out);
++    out
+ }
+ pub fn mv(pool: &mut Pool, w: &[u8], x: &[f32]) -> Vec<f32> {
++    mv_post(pool, w, x, |_, _| {})
++}
++pub fn mv_post(
++    pool: &mut Pool,
++    w: &[u8],
++    x: &[f32],
++    post: impl Fn(usize, &mut [f32]) + Sync,
++) -> Vec<f32> {
+     let stride = x.len() / 32 * 34;
+     let count = w.len() / stride;
+     assert_eq!(count * stride, w.len());
+     if count < 128 {
+-        return rows(w, x);
++        let mut out = rows(w, x);
++        post(0, &mut out);
++        return out;
+     }
+-    let parts: Vec<_> = (0..pool.threads()).map(|_| OnceLock::new()).collect();
+-    pool.scope(pool.threads(), |i, n| {
+-        let (a, b) = (count * i / n, count * (i + 1) / n);
+-        parts[i].get_or_init(|| rows(&w[a * stride..b * stride], x));
++    let mut out = vec![0.; count];
++    let step = count.div_ceil(pool.threads());
++    let parts: Vec<_> = out.chunks_mut(step).map(Mutex::new).collect();
++    pool.scope(parts.len(), |i, _| {
++        let start = step * i;
++        let end = (start + step).min(count);
++        let mut part = parts[i].lock().unwrap();
++        project(&w[start * stride..end * stride], x, &mut part);
++        post(start, &mut part);
+     });
+-    parts
+-        .into_iter()
+-        .flat_map(|p| p.into_inner().unwrap())
+-        .collect()
++    out
+ }
+ 
+ #[cfg(test)]
+@@ -128,6 +189,7 @@ mod tests {
+             let result = mv(&mut pool, &w, &x);
+             assert_eq!(result.len(), 131);
+             for (row, &actual) in w.chunks_exact(cols / 32 * 34).zip(&result) {
++                assert_eq!(actual.to_bits(), unsafe { dot(row, &x) }.to_bits());
+                 let mut decoded = vec![0.; cols];
+                 dequantize_row(GgmlType::Q8_0, row, &mut decoded).unwrap();
+                 let expected: f64 = x
+diff --git a/aios-inference/examples/qwen4/weights.rs b/aios-inference/examples/qwen4/weights.rs
+index 5c6481e..c58da70 100644
+--- a/aios-inference/examples/qwen4/weights.rs
++++ b/aios-inference/examples/qwen4/weights.rs
+@@ -176,7 +176,10 @@ pub fn pack(root: &Path, dest: &Path, index: &Index) {
+ }
+ 
+ use std::collections::HashMap;
+-use std::os::windows::fs::FileExt;
++use std::{
++    os::windows::fs::{FileExt, OpenOptionsExt},
++    sync::Arc,
++};
+ pub fn read_at(file: &File, offset: u64, buf: &mut [u8]) {
+     let mut pos = 0;
+     while pos < buf.len() {
+@@ -191,7 +194,7 @@ pub struct Weights {
+     pub matrices: HashMap<String, Vec<u8>>,
+     pub vectors: HashMap<String, Vec<f32>>,
+     pub integers: HashMap<String, Vec<i64>>,
+-    pub experts: Vec<Vec<[File; 2]>>,
++    pub experts: Vec<[[Arc<File>; 2]; 10]>,
+     embed: File,
+     tables: Vec<(File, u64, usize)>,
+ }
+@@ -240,12 +243,23 @@ impl Weights {
+                     [256, 1024, 2048]
+                 );
+                 assert_eq!(index[&(base.clone() + "down_proj")].shape, [256, 2048, 512]);
+-                (0..8)
+-                    .map(|_| {
+-                        ["gate_up_proj", "down_proj"]
+-                            .map(|name| File::open(dest.join(format!("{base}{name}"))).unwrap())
++                std::array::from_fn(|_| {
++                    ["gate_up_proj", "down_proj"].map(|name| {
++                        // Windows FILE_FLAG_NO_BUFFERING avoids duplicating the application cache.
++                        let flags = if std::env::var_os("AIOS_Q4_BUFFERED").is_some() {
++                            0
++                        } else {
++                            0x20000000
++                        };
++                        Arc::new(
++                            File::options()
++                                .read(true)
++                                .custom_flags(flags)
++                                .open(dest.join(format!("{base}{name}")))
++                                .unwrap(),
++                        )
+                     })
+-                    .collect()
++                })
+             })
+             .collect();
+         let tables = (0..128)

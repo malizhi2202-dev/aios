@@ -9,15 +9,18 @@ function vocab(f){
    return Array.from({length:n},()=>{const len=Number(b.readBigUInt64LE(i));i+=8;assert(i+len<=b.length);const v=b.toString('utf8',i,i+len);i+=len;return v;});
  });
 }
-function encode(file){
+function tokenizer(){
  const [tokens,merges]=vocab(models[0]);
  const [other,otherMerges]=vocab(models[1]);
  assert.deepEqual(otherMerges,merges);
  assert.equal(merges.length,151387);assert.equal(tokens.length,151936);
  const ranks=new Map(merges.map((s,i)=>[s,256+i]));
- const questions=fs.readFileSync(file,'utf8').trim().split(/\r?\n/).slice(1).map(l=>l.split('\t')[6]);
- assert.equal(questions.length,32);
- return questions.map(q=>{
+ const bytes=new Map();
+ for(let b=0;b<256;b++){
+   const id=b>=33&&b<=126?b-33:b>=161&&b<=172?b-67:b>=174?b-68:b<=32?188+b:b<=160?221+b-127:255;
+   bytes.set(tokens[id],b);
+ }
+ function prompt(q){
     const a=[...Buffer.from(q)].map(b=>b>=33&&b<=126?b-33:b>=161&&b<=172?b-67:b>=174?b-68:b<=32?188+b:b<=160?221+b-127:255);
     for(;;){
        let pos=0,best=Infinity;
@@ -30,7 +33,22 @@ function encode(file){
     }
     const ids=[151644,872,198,...a,151645,198,151644,77091,198];
     for(const i of ids)assert.equal(tokens[i],other[i]);
-    return ids.join(' ');
- }).join('\n')+'\n';
+    return ids;
+ }
+ function decode(ids){
+    const data=[];
+    for(const id of ids){
+       if(id===151645||id===151643)break;
+       for(const c of tokens[id])data.push(bytes.get(c)??63);
+    }
+    return Buffer.from(data).toString('utf8');
+ }
+ return {prompt,decode};
 }
-module.exports={models,encode};
+function encode(file){
+ const {prompt}=tokenizer();
+ const questions=fs.readFileSync(file,'utf8').trim().split(/\r?\n/).slice(1).map(l=>l.split('\t')[6]);
+ assert.equal(questions.length,32);
+ return questions.map(q=>prompt(q).join(' ')).join('\n')+'\n';
+}
+module.exports={models,encode,tokenizer};

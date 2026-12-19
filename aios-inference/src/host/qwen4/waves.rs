@@ -1,0 +1,289 @@
+//! Offline, bounded waves. All requests are available when their wave starts.
+//! Finish the variable-length prompts before the synchronized decode phase.
+use super::{
+    Instant, Precision,
+    channel::guided::residual::Counters,
+    model::{Decoder, State, Stats, WaveWeights},
+};
+mod joint;
+struct Lane {
+    budget: crate::host::scheduler::DepthBudget,
+    draft: State,
+    hidden: Vec<f32>,
+    name: String,
+    ids: Vec<usize>,
+    pos: usize,
+    state: Vec<State>,
+    prompt: usize,
+    limit: usize,
+    end: f64,
+}
+impl Lane {
+    fn running(&self) -> bool {
+        self.ids.len() - self.prompt < self.limit
+            && (self.ids.len() == self.prompt || !matches!(self.ids.last(), Some(248044 | 248046)))
+    }
+}
+fn dispatch<const N: usize>(
+    decoder: &mut Decoder,
+    lanes: &mut [&mut Lane],
+    score: bool,
+    s: &mut Stats,
+) -> Vec<usize> {
+    let mut iter = lanes
+        .iter_mut()
+        .map(|lane| (lane.state.as_mut_slice(), &lane.ids[..=lane.pos]));
+    let mut ids = [&[][..]; N];
+    let states = std::array::from_fn(|i| {
+        let (state, seq) = iter.next().unwrap();
+        ids[i] = seq;
+        state
+    });
+    decoder.wave::<N>(states, ids, score, s).to_vec()
+}
+fn advance(
+    decoder: &mut Decoder,
+    active: &mut [&mut Lane],
+    score: bool,
+    stats: &mut Stats,
+) -> Vec<usize> {
+    match active.len() {
+        1 => dispatch::<1>(decoder, active, score, stats),
+        2 => dispatch::<2>(decoder, active, score, stats),
+        3 => dispatch::<3>(decoder, active, score, stats),
+        4 => dispatch::<4>(decoder, active, score, stats),
+        5 => dispatch::<5>(decoder, active, score, stats),
+        6 => dispatch::<6>(decoder, active, score, stats),
+        7 => dispatch::<7>(decoder, active, score, stats),
+        8 => dispatch::<8>(decoder, active, score, stats),
+        _ => unreachable!(),
+    }
+}
+
+pub(super) fn run(
+    decoder: &mut Decoder,
+    width: usize,
+    residual: Option<&Counters>,
+    joint: bool,
+    retained: bool,
+    start: Instant,
+) {
+    assert!(matches!(width, 1 | 2 | 4 | 8) && decoder.cap >= 8);
+    let weights = match std::env::var("AIOS_CPU_WEIGHT_SHARE").as_deref() {
+        Ok("off") => WaveWeights::Off,
+        Ok("ffn") => WaveWeights::Ffn,
+        Ok("all") | Err(std::env::VarError::NotPresent) => WaveWeights::All,
+        _ => panic!("AIOS_CPU_WEIGHT_SHARE must be off, ffn or all"),
+    };
+    let header: Vec<usize> = std::env::var("AIOS_CPU_PREFIX")
+        .ok()
+        .map(|s| s.split(',').map(|s| s.parse().unwrap()).collect())
+        .unwrap_or_default();
+    assert!(
+        !joint || weights == WaveWeights::All,
+        "joint waves require full weight sharing"
+    );
+    let mut draft_cache = super::model::Cache::default();
+    let mut seed = vec![State::new(Precision::Fp32); 40];
+    let mut seed_draft = State::new(Precision::Fp32);
+    let mut seed_last_hidden = Vec::new();
+    let mut ready = false;
+    println!(
+        "waves={width} weights={weights:?} wfmt={:?} threads={} cap={} residual={} prefix={} load_ms={:.3} direct={} mtp={joint} kv=fp32 wide={} vnni={:?} depth={} joint={joint}",
+        crate::host::q8::weight_format(),
+        decoder.pool.threads(),
+        decoder.cap,
+        residual.is_some(),
+        header.len(),
+        start.elapsed().as_secs_f64() * 1000.,
+        std::env::var_os("AIOS_Q4_BUFFERED").is_none(),
+        cfg!(target_feature = "avx512f"),
+        crate::host::q8::vnni_mode(),
+        std::env::var("AIOS_CPU_WAVE_DEPTH").unwrap_or_else(|_| "auto".into())
+    );
+    let sample = if let Ok(mode) = std::env::var("AIOS_Q4_PRELOAD") {
+        assert!(joint && super::q8::q4_stripe16_enabled() && residual.is_none(),
+            "weight preload requires joint Stripe16 Q4");
+        decoder.w.preload(&mode);
+        std::env::var("AIOS_Q4_SAMPLE_WAVES").map_or(32, |s| s.parse::<usize>().expect("sampling interval"))
+    } else { 0 };
+    let mut lines = std::io::stdin().lines();
+    for wave in 0.. {
+        let mut lanes: Vec<_> = lines
+            .by_ref()
+            .take(width)
+            .map(|line| {
+                let line = line.unwrap();
+                let mut fields = line.split_whitespace();
+                let name = fields.next().unwrap().to_owned();
+                let limit = fields.next().unwrap().parse::<usize>().unwrap();
+                let ids: Vec<usize> = fields.map(|s| s.parse().unwrap()).collect();
+                assert!(
+                    ids.len() > header.len()
+                        && ids.starts_with(&header)
+                        && ids.iter().all(|&i| i < 248320)
+                );
+                assert!((1..=2048).contains(&limit) && ids.len() + limit <= 2048);
+                println!("request={name} limit={limit} ids={ids:?}");
+                Lane {
+                    budget: crate::host::scheduler::DepthBudget::new(0),
+                    draft: State::new(Precision::Fp32),
+                    hidden: Vec::new(),
+                    name,
+                    limit,
+                    prompt: ids.len(),
+                    ids,
+                    pos: header.len(),
+                    state: Vec::new(),
+                    end: 0.,
+                }
+            })
+            .collect();
+        if lanes.is_empty() {
+            break;
+        }
+        let start = Instant::now();
+        let mut stats = Stats {
+            wave_weights: weights,
+            ..Stats::default()
+        };
+        if !ready {
+            let mut draft_stats = Stats::default();
+            for i in 1..=header.len() {
+                if joint {
+                    let h = decoder
+                        .forward(&mut seed, [&header[..i]], false, &mut stats, None)
+                        .1
+                        .into_iter()
+                        .next()
+                        .unwrap();
+                    if i < header.len() {
+                        decoder.draft(
+                            &mut seed_draft,
+                            &mut draft_cache,
+                            &h,
+                            header[i],
+                            false,
+                            true,
+                            &mut draft_stats,
+                        );
+                    } else {
+                        seed_last_hidden = h;
+                    }
+                } else {
+                    decoder.step(&mut seed, &header[..i], false, &mut stats);
+                }
+            }
+            ready = true;
+        }
+        let mut seed_draft_stats = Stats::default();
+        for lane in &mut lanes {
+            lane.state.clone_from(&seed);
+            if joint && !header.is_empty() {
+                lane.draft.clone_from(&seed_draft);
+                decoder.draft(
+                    &mut lane.draft,
+                    &mut draft_cache,
+                    &seed_last_hidden,
+                    lane.ids[header.len()],
+                    false,
+                    true,
+                    &mut seed_draft_stats,
+                );
+            }
+        }
+        let first = if joint {
+            joint::execute(decoder, &mut lanes, &mut draft_cache, retained, start, wave)
+        } else {
+            loop {
+                let mut active: Vec<_> =
+                    lanes.iter_mut().filter(|v| v.pos + 1 < v.prompt).collect();
+                if active.is_empty() {
+                    break;
+                }
+                advance(decoder, &mut active, false, &mut stats);
+                for lane in active {
+                    lane.pos += 1;
+                }
+            }
+            let mut first = 0.;
+            let mut last = 0.;
+            let mut decoded = 0;
+            let mut round = 0;
+            let mut reuse = 0;
+            let mut decode_head = 0.;
+            let mut decode_moe = 0.;
+            let mut decode_wait = 0.;
+            let mut dense_reuse = 0;
+            let mut head_reuse = 0;
+            let mut dt = Vec::new();
+            loop {
+                let mut active: Vec<_> = lanes.iter_mut().filter(|v| v.running()).collect();
+                if active.is_empty() {
+                    break;
+                }
+                let before = stats.shared;
+                let (head, moe, wait, dense, saved) = (
+                    stats.head_ms,
+                    stats.moe_ms,
+                    stats.wait_ms,
+                    stats.dense_reused,
+                    stats.head_reused,
+                );
+                let next = advance(decoder, &mut active, true, &mut stats);
+                let t = start.elapsed().as_secs_f64();
+                if round == 0 {
+                    first = t;
+                } else {
+                    decoded += active.len();
+                    reuse += stats.shared - before;
+                    decode_head += stats.head_ms - head;
+                    decode_moe += stats.moe_ms - moe;
+                    decode_wait += stats.wait_ms - wait;
+                    dense_reuse += stats.dense_reused - dense;
+                    head_reuse += stats.head_reused - saved;
+                }
+                dt.push(((t - last) * 1000., active.len()));
+                for (v, id) in active.into_iter().zip(next) {
+                    v.ids.push(id);
+                    v.pos += 1;
+                    v.end = t;
+                }
+                last = t;
+                round += 1;
+            }
+            println!(
+                "wave={wave} lanes={} first={first:.8} last={last:.8} decoded={decoded} shared={} decode_shared={reuse} decode_head_ms={decode_head:.4} decode_moe_ms={decode_moe:.4} decode_wait_ms={decode_wait:.4} dense_reuse={dense_reuse} head_reuse={head_reuse} misses={} wait_ms={:.4} moe_ms={:.4} times={dt:?}",
+                lanes.len(),
+                stats.shared,
+                stats.misses,
+                stats.wait_ms,
+                stats.moe_ms
+            );
+            first
+        };
+        if let Some(r) = residual {
+            r.log();
+        }
+        super::resources();
+        if sample > 0 && (wave + 1) % sample == 0 {
+            decoder.w.report_pages(wave + 1);
+        }
+        for v in lanes {
+            let tokens = &v.ids[v.prompt..];
+            let stop = if matches!(tokens.last(), Some(248044 | 248046)) {
+                "eos"
+            } else {
+                "limit"
+            };
+            println!(
+                "done={} input={} output={} stop={stop} ttft={first:.8} total={:.8} tokens={tokens:?}",
+                v.name,
+                v.prompt,
+                tokens.len(),
+                v.end
+            );
+        }
+    }
+    super::model::PROF.dump();
+}

@@ -157,6 +157,7 @@ impl Activation {
     pub fn quantize(&mut self, x: &[f32]) {
         #[cfg(target_feature = "avx2")]
         {
+            assert!(x.len() <= self.q.len() && x.len() % 32 == 0);
             unsafe { self.quantize_avx2(x) };
             return;
         }
@@ -198,6 +199,15 @@ impl Activation {
             let m = _mm_max_ps(m, _mm_movehl_ps(m, m));
             let m = _mm_max_ss(m, _mm_shuffle_ps::<1>(m, m));
             let peak = _mm_cvtss_f32(m);
+            self.quantize_peak(x, peak);
+        }
+    }
+
+    #[cfg(target_feature = "avx2")]
+    pub(crate) unsafe fn quantize_peak(&mut self, x: &[f32], peak: f32) {
+        assert!(x.len() <= self.q.len() && x.len() % 32 == 0);
+        use core::arch::x86_64::*;
+        unsafe {
             self.step = peak / 8191.;
             let vscale = _mm256_set1_ps(8191. / peak);
             let zero = _mm256_setzero_ps();

@@ -18,6 +18,11 @@
 | 对比模型推理质量和性能 | [aios-inference](.agents/skills/aios-inference/SKILL.md) |
 | 打包、核验、安装或回滚镜像 | [aios-release](.agents/skills/aios-release/SKILL.md) |
 
+## 实验先查后跑
+
+- 调整算法、开启优化或回答历史问题前，先查[实验台账](docs/benchmark/EXPERIMENTS.md)和对应模块的历史断点。从仓库根运行 `node tools/experiments.cjs 4B CPU` 或 `node tools/experiments.cjs --history 关键词`。核对版本、环境、开关、负载和统计口径。相同问题优先引用已有证据。复测要写明改变了什么或要验证什么，照常执行必要的回归。
+- 每次实验都要在仓库落档，包括单开关、组合、微基准、失败、中断、负收益和回退。按台账模板追加记录，保存实际生效的配置、命令和原始证据，标明是否合入及下次复用条件。两个项目串行运行，项目内部按目标并发。交付前执行 `node tools/experiments.cjs --check` 并更新断点。聊天记录和临时输出目录不能作为唯一证据。
+
 ## 验收与交付
 
 - 修改前保留原失败证据，修复后重跑原用例和相关测试。涉及来宾实际行为的验收要在独立 VMware 来宾实测。注明输入方式和未覆盖范围，不能用批量输入证明物理键盘、输入法组词或语音链路正常。

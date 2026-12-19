@@ -1,0 +1,172 @@
+   Compiling aios-inference v0.1.0 (D:\ai\aios\aios-inference)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.12s
+     Running unittests src\lib.rs (target\debug\build\aios-inference/228e9251246a66e4\out\aios_inference-228e9251246a66e4.exe)
+
+running 82 tests
+test host::capacity_tests::cpu_parallel_mixed_questions_match_single_thread ... ignored, requires AIOS_QWEN_FILE, Windows CPU only
+test host::capacity_tests::mapped_cpu_and_prefetched_cpu_match_without_a_second_model_copy ... ignored, requires AIOS_QWEN_FILE, Windows CPU only
+test host::gpu::audit::audit_question_prefixes ... ignored, local NVIDIA device, model, saved reference and tokenization required
+test host::gpu::audit::cold_questions_reuse_predictions_without_changing_greedy_ids ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::audit::console_and_tensor_service_share_cold_forecasts ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::audit::fixed_template_preserves_private_pages_across_cancel_and_refill ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::audit::graph_decode_matches_direct ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::audit::mixed_batches_match_independent_greedy_requests ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::audit::packed_template_handles_full_first_pass_cancel_and_reuse ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::audit::sequential_template_works_on_the_console_service_after_idle ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::audit::sixteen_position_graph_matches_direct ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test arch::tests::portable_16row_kernel_matches_hardware_simd_bit_exact ... ok
+test host::gpu::resident::verify_tensor::check_embedding_and_input_fusions ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::resident::verify_tensor::compact_head_matches_dense_logits ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::resident::verify_tensor::compare_tensor_tiles_to_gguf_rows ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::resident::verify_tensor::grouped_attention_matches_direct_at_page_boundaries ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::resident::verify_tensor::mixed_kv_matches_cpu_across_noncontiguous_slots ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::resident::verify_tensor::mixed_projections_match_cpu ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::resident::verify_tensor::narrow_qkv_matches_separate_projections ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::resident::verify_tensor::packed_head_matches_host_activation_bits ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::resident::verify_tensor::packed_matrix_throughput ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::resident::verify_tensor::packed_q4_preserves_all_scale_codes ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::resident::verify_tensor::projection_row_invariance ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::resident::int8_kv_includes_both_scale_tables_in_each_physical_page ... ok
+test host::capacity_tests::invalid_tensor_capacity_is_rejected_before_loading_the_model ... ok
+test host::gpu::resident::verify_tensor::selected_head_matches_cpu ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::resident::verify_tensor::top_preserves_global_ids ... ignored, requires NVIDIA GPU and AIOS_QWEN_FILE
+test host::gpu::resident::wide_pool_rounds_down_and_keeps_legacy_capacity ... ok
+test host::gpu::resident::verify_tensor::tensor_workspace_fits_live_ranges ... ok
+test host::gpu::resident::half_kv_doubles_physical_capacity_without_changing_page_indices ... ok
+test host::aios_fmt::tests::aios_container_supports_all_11_precisions_with_64b_alignment ... ok
+test host::gguf::tests::gguf_writer_and_parser_roundtrip_moe_metadata_and_tensors ... ok
+test host::onnx::tests::onnx_writer_and_parser_roundtrip ... ok
+test host::tune::tests::responds_to_reversed_costs_and_ignores_one_spike ... ok
+test host::safetensors::tests::safetensors_and_hf_config_roundtrip ... ok
+test host::prefetch::tests::mismatch_rejected_and_shutdown_unblocks_producer ... ok
+test host::prefetch::tests::offset_order_and_partial_last_block ... ok
+test mixed::tests::zero_group_encodes_and_decodes_cleanly_for_all_11 ... ok
+test mixed::tests::all_11_precisions_roundtrip_and_simd_dot_matches_scalar ... ok
+test precision::tests::all_precisions_have_a_physical_layout ... ok
+test precision::tests::mixed_formats_are_independent_and_count_scale_bytes ... ok
+test shared::recurrence::tests::abstains_on_unstable_or_special_data ... ok
+test host::frontier::tests::mla_latent_absorption_matches_full_decompressed_attention_and_compresses_kv ... ok
+test shared::recurrence::tests::infer_early_template_only_with_an_anchor ... ok
+test shared::recurrence::tests::multi_field_steps_and_carry ... ok
+test shared::service::budget_tests::returns_spare_positions_to_requests_that_can_use_them ... ok
+test shared::service::continuation::tests::bounded_retention_overwrites_old_responses ... ok
+test shared::service::continuation::tests::continuation_needs_a_verified_suffix_in_the_same_workspace ... ok
+test shared::service::budget_tests::never_invents_proposals_or_exceeds_the_scratch_budget ... ok
+test shared::service::continuation::tests::longest_suffix_and_consensus_stop_at_conflicts ... ok
+test shared::service::continuation::tests::repeated_prompt_proposals_need_workspace_and_generated_prefix ... ok
+test shared::service::continuation::tests::replay_refreshes_one_entry_without_evicting_other_workspaces ... ok
+test shared::service::forecast::tests::bigrams_disambiguate_shared_predecessor_and_chain_with_unigrams ... ok
+test shared::service::forecast::tests::only_retained_positions_can_bridge_a_missing_successor ... ok
+test shared::service::forecast::tests::colliding_successors_wrap_update_and_replace_only_the_home_entry ... ok
+test shared::service::forecast::tests::seed_only_influences_the_local_request_until_a_new_prediction_overwrites_it ... ok
+test shared::service::forecast::tests::crowded_pass_keeps_the_same_tile_and_rotates_spare_slots ... ok
+test shared::service::forecast::tests::predictions_after_rejection_are_temporary_and_exclude_stop_tokens ... ok
+test shared::service::forecast::tests::single_request_seeds_only_a_vacant_trailing_column ... ok
+test shared::service::forecast::tests::wrong_path_transitions_must_match_the_full_key_and_stay_local ... ok
+test shared::service::tests::forty_eight_decoders_stay_inside_the_ninety_six_head_budget ... ok
+test shared::service::tests::first_narrow_prefill_shares_columns_left_after_the_header ... ok
+test shared::service::tests::page_needs_verified_prediction_for_full_hit ... ok
+test shared::service::tests::pin_and_evict_only_leaves ... ok
+test shared::service::tests::prefill_avoids_early_decodes_that_would_cost_a_fourth_pass ... ok
+test shared::service::tests::prefill_finishes_short_rows_early_without_spilling_the_next_pass ... ok
+test shared::service::tests::shared_prompt_budget_counts_only_pinned_physical_pages ... ok
+test shared::service::tests::wide_history_uses_free_positions_even_at_full_concurrency ... ok
+test shared::service::tests::wide_reservations_and_prefill_are_bounded ... ok
+test host::mapping::tests::sha_ni_matches_reference_sha256 ... ok
+test host::cpu::tests::thread_limits_include_the_caller ... ok
+test shared::service::tests::wide_prefill_never_skips_a_live_row_or_overfills_the_pass ... ok
+test shared::service::tests::page_ids_survive_the_256_boundary_and_the_last_tensor_slot ... ok
+test host::frontier::tests::linear_ssm_maintains_constant_memory_over_long_sequence ... ok
+test host::generic::tests::cross_format_equivalence_gguf_safetensors_onnx_aios_on_moe ... ok
+test host::transposed::tests::transposed_swiglu_avx2_matches_avx512_bits_exactly ... ok
+test host::kvcache::tests::paged_kv_supports_128k_context_and_matches_bytes_accounting ... ok
+test host::generic::tests::generic_moe_runs_all_11_weight_precisions_and_matches_f32_baseline ... ok
+test host::generic::tests::generic_moe_continuous_batching_matches_independent_streams ... ok
+test host::kvcache::tests::flash_attention_split_k_matches_reference_fp32_and_quantized_kv ... ok
+test host::transposed::tests::transposed_16row_q4_and_q6_match_scalar_bits_exactly ... ok
+test host::cpu::tests::parallel_rows_match_serial_bits_and_preserve_the_rest_of_each_output ... ok
+
+test result: ok. 58 passed; 0 failed; 24 ignored; 0 measured; 0 filtered out; finished in 7.01s
+
+     Running unittests examples\ablation.rs (target\debug\build\aios-inference/2542f6afeb3978e7\out\ablation-2542f6afeb3978e7.exe)
+
+running 2 tests
+test sequential_rate_uses_total_time_per_trial_before_taking_median ... ok
+test latency_uses_actual_output_lengths ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples\accept.rs (target\debug\build\aios-inference/67a3e9692bbd33cd\out\accept-67a3e9692bbd33cd.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples\ask.rs (target\debug\build\aios-inference/c36ab92ab9f876f1\out\ask-c36ab92ab9f876f1.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples\build_ptx.rs (target\debug\build\aios-inference/2795b1914d74f92a\out\build_ptx-2795b1914d74f92a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples\continuation.rs (target\debug\build\aios-inference/df85d2032f2cd88c\out\continuation-df85d2032f2cd88c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples\cpu.rs (target\debug\build\aios-inference/84ad410578d58010\out\cpu-84ad410578d58010.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples\llama_reference.rs (target\debug\build\aios-inference/ada7d7ad9fb0b235\out\llama_reference-ada7d7ad9fb0b235.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples\qwen4\main.rs (target\debug\build\aios-inference/9a87a5f7b18a8c1f\out\qwen4-9a87a5f7b18a8c1f.exe)
+
+running 5 tests
+test model::tests::grouped_rms_does_not_mix_residual_streams ... ok
+test q8::tests::block_layout_zero_scale_and_signed_extremes ... ok
+test model::tests::convolution_keeps_dilated_history_in_causal_order ... ok
+test model::tests::gating_uses_sigmoid_on_the_linear_attention_output ... ok
+test q8::tests::projections_agree_with_independent_gguf_unpack ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running unittests examples\report.rs (target\debug\build\aios-inference/be5825dae4581fc1\out\report-be5825dae4581fc1.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples\scale.rs (target\debug\build\aios-inference/e3924e488df5e14b\out\scale-e3924e488df5e14b.exe)
+
+running 1 test
+test workload_is_balanced_and_has_distinct_prompts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples\score.rs (target\debug\build\aios-inference/6ea099540836eafe\out\score-6ea099540836eafe.exe)
+
+running 2 tests
+test frozen_estimates_use_unrounded_weight_ratio ... ok
+test nearest_rank ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples\workload.rs (target\debug\build\aios-inference/37ff78acaa65abad\out\workload-37ff78acaa65abad.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

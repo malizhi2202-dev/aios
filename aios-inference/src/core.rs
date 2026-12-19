@@ -192,7 +192,7 @@ fn exp(x: f32) -> f32 {
 
 #[cfg(target_feature = "avx2")]
 #[inline(always)]
-unsafe fn exp_avx2(x: core::arch::x86_64::__m256) -> core::arch::x86_64::__m256 {
+pub(crate) unsafe fn exp_avx2(x: core::arch::x86_64::__m256) -> core::arch::x86_64::__m256 {
     use core::arch::x86_64::*;
     unsafe {
         let zero = _mm256_setzero_ps();

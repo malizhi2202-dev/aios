@@ -1,0 +1,268 @@
+# AIOS 实验决策台账
+
+先找相同问题的结论，再看是否需要复测。这里保存决策及其依据，原始数据继续留在各轮目录。[项目断点](../../AIOS-CHECKPOINT.md)记录其他系统任务的进展。新增实验按[记录模板](EXPERIMENT-TEMPLATE.md)追加，旧结论有变化时注明取代哪一项。
+
+```powershell
+node tools/experiments.cjs 4B CPU 预测
+node tools/experiments.cjs 0.6B TILE_MODE
+node tools/experiments.cjs 已采用
+node tools/experiments.cjs 回退 不采用 未复现 失败 中断
+node tools/experiments.cjs DDR
+node tools/experiments.cjs --history VMware 串口
+node tools/experiments.cjs --check
+```
+
+## 接手时先看这里
+
+截至 2026-12-18，工作区基于 dev `354721f`。早期版本有当时独立的构建与负载。0001–0011 是 12 月 16 日，0012–0025 和四项固定回归是 12 月 17 日的研究记录。0026 的 35B 原型在此提交之后。这里的“已采用”限定于写明的实现和入口，不代表已发布或来宾已启用。实验脚本中的开关只对相应构建有效。
+
+| 当前要做的事 | 可以复用什么 | 不能据此推断什么 |
+| --- | --- | --- |
+| 4B CPU 常规推理 | [五项复核](../../tools/sky-diagnosis/README.md)和 [v44](../AIOS-Qwen-v44.md)。线程池、按批分核、VNNI、16 行重排、推测解码有生效日志。8 路满载保留短输入提前完成 | 27.199 是一次固定题历史值，多次复测约 22。不能将单个开关归因为全部收益 |
+| 4B CPU 并发研究 | [0024 分层选核](../../tools/cpu-route/README.md)是 0025 继续保留的 A 方案。没有分层校准表时可看 B。高并发优先查 0022–0025 | 64 路、隐藏状态预测、分派表都来自独立实验副本。不能只给常规引擎设变量就声称生效 |
+| 0.6B CPU | [0025 通用程序](../../tools/cpu-tiles/transfer.rs)实测 197 个矩阵重排，按形状选核在高并发有收益 | 没有移植 4B 预测链。低并发未触发新分派。未单独测 0.6B 的 DDR 争用 |
+| Packed / Tensor GPU | [固定题逐项对照](../AIOS-Qwen-host-tuning-20261216.md)看输出层、设备 KV，[0001–0008](../AIOS-Qwen-workloads-20261216.md)看模板和调度 | CPU 与 GPU 的数值路径和精度可能不同。冷请求、重复命中、单路、并发总吞吐必须分开 |
+| 35B CPU | [0041 统一默认分层策略](inference-sets/records/0041-cpu-q8-vnni/README.md)（已结项）：8 线程 88 槽，默认 VNNI Q16 + 按并发度自适应 MTP + 公共前缀 + 全权重共享；未显式配置时 1/2/4 路保持全 Q8_0 无损（10.89 / 12.21 / 13.93 t/s，单路首字 2.65 s），8 路自动切部分 Q4 混合精度+独立补偿缓存（17.14 t/s，P95 799 ms） | 全 Q8_0 在 32 GB 双通道 DDR5 已逼近带宽与换页上限，Q8_0 调优结项；进一步提速需转全 Q4 常驻或 GPU 混合 |
+| 35B CPU 自动调度 | [0032 条件命中率、延迟和多位置专家复用](inference-sets/records/0032-cpu-latency/README.md) 在 AIOS_CPU_AUTO=1 下实验保留，延迟软目标 240 ms | 同题 9.652 → 10.185 t/s，P95 略升。重启后固定长题退步，需复核策略保持时间 |
+| 35B CPU 策略复评和稀疏性 | [0033 快速复评](inference-sets/records/0033-cpu-switch/README.md) 9.898 → 10.253 t/s。[专家权重扫描和降维](inference-sets/records/0033-cpu-sparse/README.md) 见 160 组输入与全量 Q8 统计 | 路由专家无全零行列。按列保留所有通道在单专家微基准快 4–6%，未替换推理内核 |
+| 35B CPU 列布局 | [0034 两轮整机对照](inference-sets/records/0034-cpu-columns/README.md) 显式指定 AIOS_CPU_DOWN_COLUMNS，合并 10.328 → 10.903 t/s，新增缓存 11.25 GiB | 正反序分别 +10.54% 和 +0.63%，自动重启长题 −7.93%，固定长题 −1.21%，保留原默认 |
+| 35B 关闭前缀的权重共享 | [0038](inference-sets/records/0038-cpu-weight-share/README.md) 全 Q8 八路分路 11.39、仅 FFN 10.95、合用词表 12.68 t/s，合用 +11.25% | waves 默认 all，FFN 单独未证明八路提速 |
+| 35B 按层回退与并发 | [0037](inference-sets/records/0037-cpu-waves/README.md) 满载 8 路 Q8 12.24、混合 13.76 t/s，质量有退步 | 可选残差缓存。单路两轮 Q8 更快 |
+| 35B CPU 导引混合精度生成 | [0036 整模型实测](inference-sets/records/0036-cpu-guided/README.md) 全 Q8 10.120、固定 10.475、导引 10.324 t/s，封闭题严格通过 8、8、6 题 | 仅显式行布局，质量有退步，保持默认 Q8 |
+| 35B CPU 混合布局和通道精度 | [0035 对照](inference-sets/records/0035-cpu-hybrid/README.md) 选行列布局 9.768 → 10.072 t/s，长题略退步。真实专家核 Q8/Q4 对半，载荷减少 23.50%，输出相对 L2 8.15% | 仅布局可选接入解码。小型导引跳行和低精度仍限离线实验，未测全模型质量 |
+| 确认带宽瓶颈 | [POWER](../../tools/sky-power/README.md)已做连续读和额外读取干扰试验 | 47 GB/s 是读循环的有效速度。没有内存控制器读写计数，不能换算推理物理带宽利用率 |
+
+### 开关如何确认
+
+- 4B 五项的[历史启动脚本](../../tools/sky-diagnosis/five.ps1)在子进程中设 `AIOS_CPU_THREADS=12`、`AIOS_CPU_REPACK=1`、`AIOS_CPU_FORECAST=3`、`AIOS_PINNED=1`，移除 `AIOS_CPU_AVX2_ONLY`、`AIOS_CPU_NO_PIN` 和 `HEAD_MODE`。不同模块对变量存在与设为 0 的判断不同。核对日志中的 `cpu_threads=12`、`small_batch_cap=8`、`caller_pinned=true`、`repacked_isa=avx512vnni`、`repacked_bytes=2545867520`、`cpu_forecast=3` 以及 GPU 活动。五项包含运行时自动选择的路径。
+- [0025 启动配置](../../tools/cpu-tiles/run.cjs)和[执行顺序](../../tools/cpu-tiles/plan.cjs)区分 main、route 和 tiles 三个程序。A 用 route 程序及 `ROUTE_MAP`，tiles 用 `TILE_MODE=off/att/ffn/shape/learn/share/joint`，分别表示关闭新分派、仅注意力、仅 FFN、形状 B、在线 C、强制共享和可选共享。0.6B 只跑其中五档。核对 [4B 构建](inference-sets/records/0025-cpu-tiles/fresh/frozen.txt)、[0.6B 构建](inference-sets/records/0025-cpu-tiles/transfer/frozen.txt)和各档 .err 里的实际分派。
+- 不看最高值选默认。0001–0008 为混合批次统计，0025 为含输入、补位和收尾的全程总吞吐，0026 为排除首 token 的解码速度。单位为 token/s，另标单位的除外。同精度对照还要确认输出 ID 和停止原因。两项目串行，各自内部按标注并发运行。历史复核只读日志，不自动启动模型。
+
+## 决策明细
+
+查询时多个决定取并集，其余关键词必须同时命中。例如 `4B CPU 回退 不采用` 只看该模型 CPU 路径放弃的方案。编号链接到证据。状态记录当时的决定。“实验保留”只允许按原实验范围复用。“不采用”涵盖效果不足、额外成本和证据不足。原因栏把观测与推断分开，缺乏证据时不归因。按编号或关键词搜索，表中方法名可以直接定位报告。
+
+### 研究轮次与固定题回归
+
+| 编号与证据 | 模型与路径 | 算法与配置 | 决定 | 实测与理由 | 复用条件或再试前提 |
+| --- | --- | --- | --- | --- | --- |
+| [0055-06](inference-sets/records/0055-gguf-fresh/README.md) | Qwen3 CPU | 新题 06 | 诊断 | 0.6B 首次单路 176.04 t/s，512/512 一致 | 同进程 |
+| [0055-4](inference-sets/records/0055-gguf-fresh/README.md) | Qwen3 CPU | 新题 4 | 诊断 | 4B + 0.6B 草稿首次单路 19.44 t/s，512/512 一致 | 同进程 |
+| [0056-original](inference-sets/records/0056-v3-replay/README.md) | 4B Q4_K_M CPU | V3 original | 诊断 | 原题草稿 23.51、8 路 85.14，内置校验通过 | 8 线程 64 token |
+| [0056-fresh](inference-sets/records/0056-v3-replay/README.md) | 4B Q4_K_M CPU | V3 fresh | 诊断 | 新题草稿 23.44、8 路 84.27，内置校验通过 | 8 线程 64 token |
+| [0054-06-preload](inference-sets/records/0054-gguf-resident/README.md) | Qwen3 CPU | 06-preload | 诊断 | 重复题 1/2/4/8 路 256.90/99.32/161.16/273.61 t/s，逐 token 一致 | 宿主 |
+| [0054-06-control](inference-sets/records/0054-gguf-resident/README.md) | Qwen3 CPU | 06-control | 诊断 | 重复题 1/2/4/8 路 251.63/96.20/168.54/248.13 t/s，逐 token 一致 | 宿主 |
+| [0054-4-preload](inference-sets/records/0054-gguf-resident/README.md) | Qwen3 CPU | 4-preload | 诊断 | 重复题 1/2/4/8 路 20.66/14.24/25.98/43.56 t/s，逐 token 一致 | 宿主 |
+| [0054-4-control](inference-sets/records/0054-gguf-resident/README.md) | Qwen3 CPU | 4-control | 诊断 | 重复题 1/2/4/8 路 20.65/14.35/25.09/42.40 t/s，逐 token 一致 | 宿主 |
+| [0053-w2](inference-sets/records/0053-resident/README.md) | 35B Q4 | 常驻 2 路 | 诊断 | 16 token 短输出 29.80 t/s，输入输出对齐 | 宿主 CPU |
+| [0053-w4](inference-sets/records/0053-resident/README.md) | 35B Q4 | 常驻 4 路 | 诊断 | 16 token 短输出 40.25 t/s，输入输出对齐 | 宿主 CPU |
+| [0053-w8](inference-sets/records/0053-resident/README.md) | 35B Q4 | 常驻 8 路 | 诊断 | 16 token 短输出 48.65 t/s，输入输出对齐 | 宿主 CPU |
+| [0053-w1](inference-sets/records/0053-resident/README.md) | 35B Q4 | 常驻 1 路 | 诊断 | 16 token 短输出 24.53 t/s，输入输出对齐 | 宿主 CPU |
+| [0052-full](inference-sets/records/0052-resident/README.md) | 35B Q4 | full | 诊断 | 容量不足，核心与查表合计 56.95 GiB，未运行 | Windows |
+| [0052-q4](inference-sets/records/0052-resident/README.md) | 35B Q4 | q4 | 诊断 | 预读 11.58 秒，单进程 96 题末采样驻留 98.89%，两轮 27.31 t/s | Windows |
+| [0052-control](inference-sets/records/0052-resident/README.md) | 35B Q4 | control | 诊断 | 不预读同进程两轮 26.03 t/s，输出一致 | Windows |
+| [0050-frozen](inference-sets/records/0050-accept/README.md) | CPU Q4 | frozen | 诊断 | 原程序 1/2/4/8 路 25.38/27.72/33.79/36.32 t/s | 独立宿主 |
+| [0050-0045](inference-sets/records/0050-accept/README.md) | CPU Q4 | 0045 | 诊断 | 逐位置单路 26.12，4 路 −9.6%，只保留可选 | 独立宿主 |
+| [0050-default](inference-sets/records/0050-accept/README.md) | CPU Q4 | default | 诊断 | 分块单路 26.79，2/4 路 −5.3%/−2.0%，输出一致 | 独立宿主 |
+| [0051-isolation](inference-sets/records/0051-isolation/README.md) | CPU Q4 | isolation | 诊断 | 4B 和 0.6B 各 256/256 跨开关一致 | 独立宿主 |
+| [0049-frozen](inference-sets/records/0049-prefill/README.md) | 35B Q4 | frozen | 诊断 | 单路短输出与冻结基线 32/32 一致，未验收吞吐 | 仅联合解码 |
+| [0049-0045](inference-sets/records/0049-prefill/README.md) | 35B Q4 | 0045 | 诊断 | 单路短输出与冻结基线 32/32 一致，未验收吞吐 | 仅联合解码 |
+| [0049-chunked](inference-sets/records/0049-prefill/README.md) | 35B Q4 | chunked | 诊断 | 单路短输出与冻结基线 32/32 一致，未验收吞吐 | 仅联合解码 |
+| [0048-mmap](inference-sets/records/0048-cache/README.md) | 35B Q4 CPU | mmap | 诊断 | 分块总耗时 37.42 / 31.67 秒，LRU 后 46.61 秒，32/32 一致 | 不改默认 |
+| [0048-lru](inference-sets/records/0048-cache/README.md) | 35B Q4 CPU | lru | 诊断 | 192 槽 9446 缺失，37.81 秒，15/32 输出变化 | 不改默认 |
+| [0048-no-chunk](inference-sets/records/0048-cache/README.md) | 35B Q4 CPU | no-chunk | 诊断 | 关闭分块正反序 45.31 / 45.00 秒，解码未稳定改善 | 不改默认 |
+| [0046-35-version](inference-sets/records/0046-cache/README.md) | CPU Q4 | 35-version | 诊断 | 反序新版 24.67 对旧版 26.27 t/s，首字 1.655→0.863 秒，旧首轮异常 | 不改默认 |
+| [0046-35-prefix](inference-sets/records/0046-cache/README.md) | CPU Q4 | 35-prefix | 诊断 | 公共模板首字缩短 32–39%，解码无稳定增益，32/32 一致 | 不改默认 |
+| [0047-4-prefix](inference-sets/records/0047-cache/README.md) | CPU Q4 | 4-prefix | 诊断 | 4B + 0.6B 草稿，固定模板 19.87→20.53 t/s，逐 token 一致 | 不改默认 |
+| [QWEN3-SMALL-20261219](records/qwen3-small-20261219/README.md) | 0.6B / 4B / 35B CPU | 通用 AVX-512 rms_norm + 缓存 RoPE + 公共前缀 KV 缓存 + FP16 AVX-512 注意力快路径 + 通用隐状态近邻库 HiddenBank + 0.6B→4B 无损草稿 + 35B 分块预填充 | 已采用 | 全部逐 token 100% 一致：0.6B 单路 **131.81 t/s**（较 0025-06 +39.8%，冲破带宽墙）、8 路 **484.11–497.09 t/s**（+57%～+61%）；4B 通用路径 8 核：无推测 17.57、HiddenBank 19.42、0.6B 草稿 23.57（+34.1%）、8 路 87.47–91.54 t/s，均未超过 4B 专有路径 0025-A 的 26.51 / 108.61；35B 分块预填充单路首字 1.534→0.947 s（1.62×，首次破 1 秒） | 全部已合入主库公共路径，适用于全尺寸模型 |
+| [0045-Q4-STRIPE16](inference-sets/records/0045-q4-stripe16-mmap/README.md) | 35B Q4_0 CPU | 16 行重排 Stripe16Q4 VNNI + 零拷贝 Windows mmap 专家 + AVX-512 mix/norm/conv/gate_delta + 8/12/16 核动态分核 | 已采用 | 全新未见 32 题 0045：1/2/4/8 路 25.54 / 31.82 / 36.07 / 44.11 t/s（较前版 +49%～+63%，P95 118.2 / 109.3 / 175.1 / 293.0 ms，0 缺失 / 0.0 ms 等待，峰值 17.60–18.23 GiB）；256 长回答 20.96 t/s（+40.5%，峰值 11.98 GiB）；0037 QA 24/32 逐 token 一致、无事实退步（22/24 严格、23/24 内容） | AIOS_CPU_WEIGHTS=q4 + q4s16 缓存默认生效，零额外磁盘 |
+| [Q4-SYS-20261218](records/q4-systems-20261218/README.md) | 35B Q4_0 CPU | 4 行 VNNI Q4 + 无锁零分配分派 + 融合多矩阵投影 + AVX-512 delta/RoPE（1/2/4/8 路与 QA） | 已采用 | 256 长回答 13.86→14.92 t/s（+7.7% 创新高），2 路 19.51（+2.9%），4 路 24.18（+6.9%，P95 252 ms），单路 P95 降至 166 ms；8 路 v2 修复后 25.20/26.21 t/s；QA 22/24 严格、23/24 内容 | 已合入主引擎默认路径，Q8/Q4 共用无锁分派与融合投影 |
+| [0044-Q4-TURBO](inference-sets/records/0044-cpu-q4-turbo/README.md) | 35B Q4_0 CPU | Q4 dpbusd/dpwssd + Q4 16 行草稿头 + 256 槽全常驻 + 8/12/16 核动态分核 | 已采用 | 单路 8 核 dpwssd 16.98 t/s（首字 1.09 s，P95 175 ms），4 路 12 核 22.63 t/s（P95 266 ms），8 路 12 核 dpwssd 25.91 / dpbusd 27.03 t/s（P95 443–461 ms）；QA 22/24 严格、23/24 内容；16 核回落 | AIOS_CPU_WEIGHTS=q4 自动启用 Q4 PackedHead + 动态分核（1/2 路 8 核、4/8 路 12 核） |
+| [0043-Q4](inference-sets/records/0043-cpu-full-q4/README.md) | 35B Q4_0 CPU | 全 Q4_0 强制模式（AIOS_CPU_WEIGHTS=q4）+ VNNI Q4 内核 + 192/256 槽常驻（1/2/4/8 路与 QA） | 已采用 | 单路 256 槽 17.36 t/s（首字 1.17 s，+60%）、256 长题 13.86 t/s、2/4/8 路 19.44/22.37/23.83 t/s（P95 184/289/530 ms），峰值 14.7–15.6 GiB；32 题 QA 封闭内容 23/24（严格 22/24），ID 10 有多版本退步 | 显式配置 AIOS_CPU_WEIGHTS=q4 强制全 Q4，默认保持 Q8_0 分层策略 |
+| [0042-ACCEPT](inference-sets/records/0042-q8-closure/README.md) | 35B Q8_0 CPU | 最终默认分层策略严格验收（全新未见 32 题 1/2/4/8 路 + 覆盖开关 + 256 长回答 + 32 题 QA） | 已采用 | 零开关未见题 1/2/4/8 路 10.78/11.26/13.75/17.13 t/s（8 路自动部分 Q4 较 off 全 Q8 13.97 快 +22.6%）；256 长回答 9.94 t/s 创新高；4 路全 Q8 与 8 路自动混合 QA 均 32/32 与基线 0 差异 | Q8_0 纯 CPU 严格验收通过并正式结项 |
+| [0041-DEFAULT](inference-sets/records/0041-cpu-q8-vnni/README.md) | 35B Q8_0 CPU | 统一默认分层策略（1/2/4 路全 Q8 VNNI Q16 + auto MTP；8 路自动部分 Q4+补偿缓存） | 已采用 | 零手动调优开关，1/2/4 路全 Q8 10.89 / 12.21 / 13.93 t/s（首字 2.65/4.23/5.93 s）；8 路全 Q8 15.31 t/s，自动部分 Q4 17.14 t/s（P95 799 ms，峰值 14.34 GiB） | Q8_0 纯 CPU 结项默认入口，显式设置 AIOS_CPU_RESIDUAL_DIR 时全档按配置执行 |
+| [0041-MICRO](inference-sets/records/0041-cpu-q8-vnni/README.md) | 35B Q8_0 CPU | Q8 真实矩阵 VNNI 微基准（dpwssd Q15 / dpbusd Q8 对 FP32，N=1/2/4/8/16） | 诊断 | 单核专家 +100%～+139%，qkv +35%～+121%，lm_head N=16 +62.4%/+117.7%，q16 相对 L2 约 1e-5 | 证实算子级提速显著，整机受限于 8 核 DDR5 带宽 |
+| [0041-VNNI](inference-sets/records/0041-cpu-q8-vnni/README.md) | 35B Q8_0 CPU | 全 Q8_0 VNNI Q16 内核（零堆分配）+ 按并发度自适应 MTP（1/2/4/8 路正反两轮） | 实验保留 | 两轮合并 1/2/4/8 路 9.97→10.68（+7.19%）、11.73→12.12（+3.29%）、13.37→14.15（+5.87%）、14.73→15.39 t/s（+4.43%），4/8 路 P95 下降；32 题 QA 与全 Q8 零差异 | AIOS_CPU_Q8_VNNI=q16 与 AIOS_CPU_WAVE_DEPTH=auto，无额外磁盘；首版堆分配负收益已保留；q8 仅诊断保留 |
+| [0040-BASE](inference-sets/records/0040-cpu-chain/README.md) | 35B CPU | 0039 单步基线 | 诊断 | 同程序旧算法首测 8.55、13.05、14.00、14.71 t/s | 无前缀、单步 MTP、补偿随基础权重淘汰 |
+| [0040-CACHE](inference-sets/records/0040-cpu-chain/README.md) | 35B CPU | 补偿独立缓存与延迟取用 | 实验保留 | 单开首轮 1/8 路 10.10/15.46 t/s，八路补偿提交 9668 → 3780 | 额外占用内存，AIOS_CPU_CORRECTION_CACHE=1 |
+| [0040-DEPTH](inference-sets/records/0040-cpu-chain/README.md) | 35B CPU | 逐路动态预测链 | 实验保留 | 单开首轮 1/8 路 11.00/13.87 t/s，八路低于基线 | AIOS_CPU_WAVE_DEPTH=4，限 16 位置，逐路动态调整 |
+| [0040-BOTH](inference-sets/records/0040-cpu-chain/README.md) | 35B CPU | 两项联合 1、2、4、8 路 | 实验保留 | 首测 10.51、12.01、15.66、13.97 t/s，2/8 路下降 | 同题 32 条输出一致，另见倒序 |
+| [0040-REPEAT](inference-sets/records/0040-cpu-chain/README.md) | 35B CPU | 端点反序复测 | 诊断 | 两轮合并单路 9.32 → 10.66，八路 14.24 → 14.37 t/s | 单路 +14.3%，八路 +0.9% 且方向不一致，未达标 |
+| [0040-MID](inference-sets/records/0040-cpu-chain/README.md) | 35B CPU | 2、4 路倒序复核 | 诊断 | 两轮合并二路 12.51 → 12.36、四路 14.28 → 14.43 t/s | 增幅 −1.2% 和 +1.1%，轮间隔 P95 上升，未默认启用 |
+| [0040-QA](inference-sets/records/0040-cpu-chain/README.md) | 35B CPU | 0037 固定题质量回归 | 诊断 | 32 题相对 0039 单步全部逐 token 一致，封闭题严格 21/24，内容 23/24 | ID 23 中位数仍错，ID 10 仍有格式指令退步 |
+| [0040-FULL](inference-sets/records/0040-cpu-chain/README.md) | 35B CPU | 8 路等长满载回归 | 诊断 | 八路等长 13.96 → 14.94 t/s，全部活跃 14.08 → 15.01 | 8×64 token 序列和停止一致，未达 20 |
+| [0039-BASE](inference-sets/records/0039-cpu-joint/README.md) | 35B CPU | 旧 waves 混合单路与 2/4/8 路 | 诊断 | 混合基线两轮合并 8.56、9.98、10.17、14.51 t/s | 8 线程 88 槽，独立 KV，前缀 0，FFN 和词表共享 |
+| [0039-SCHED](inference-sets/records/0039-cpu-joint/README.md) | 35B CPU | 整层按专家合并请求和候选并分派 | 实验保留 | 首轮 539440 个任务，合并 223440 个专家位置 | 含输入及 MTP，随联合开关启用，未单独消融 |
+| [0039-TILE](inference-sets/records/0039-cpu-joint/README.md) | 35B CPU | 共享矩阵分块，合并解包 | 实验保留 | 首轮分块计算 15118976 份，额外服务 6241664 份 | 逻辑复用，非实测带宽，随联合开关启用 |
+| [0039-ASYNC](inference-sets/records/0039-cpu-joint/README.md) | 35B CPU | 按需补偿异步读取 | 实验保留 | 首轮 34745 次补偿提交，开算前就绪 20093 次 | 按需优先，未测独立收益 |
+| [0039-MTP](inference-sets/records/0039-cpu-joint/README.md) | 35B CPU | 每路 MTP 和并发联合主模型验证 | 实验保留 | 首轮算分 718，提交 507，采纳 415 | 单步逐路回滚，额外位置不计入请求数 |
+| [0039-JOINT](inference-sets/records/0039-cpu-joint/README.md) | 35B CPU | 四项联合纯 CPU 吞吐和质量 | 实验保留 | 首轮 10.26、11.81、14.03、16.38 t/s，32 题逐 token 一致 | AIOS_CPU_JOINT=1 显式启用，未达目标 |
+| [0039-QA](inference-sets/records/0039-cpu-joint/README.md) | 35B CPU | 0037 固定题 8 路全 Q8、混合与联合 | 诊断 | 固定题与混合基线 32/32 逐 token 一致，三组封闭题内容均 23/24 | 混合仍有 ID 10 未按要求一句作答，ID 23 三组错误 |
+| [0039-REV](inference-sets/records/0039-cpu-joint/README.md) | 35B CPU | 同题各宽度倒序复测 | 诊断 | 两轮合并 10.22、12.03、13.98、16.78 t/s，+19.4%、+20.6%、+37.5%、+15.7% | 同档同题，单路未达 12，并发未翻倍 |
+| [0039-FULL](inference-sets/records/0039-cpu-joint/README.md) | 35B CPU | 0037 八路长请求持续满载 | 诊断 | 8×64 等长总解码 12.79 → 14.49 t/s，八路同时活跃 12.79 → 14.56 | 8 题全同，联合峰值 14.12 GiB |
+| [0038-REVERSE](inference-sets/records/0038-cpu-weight-share/README.md) | 35B CPU | 八路三档原题反序复测 | 诊断 | 八路两轮分路 11.394、仅 FFN 10.952、两项 12.676 t/s，合用 +11.25%，同题逐 token 一致 | 词表阶段 11.66 → 3.18 ms，FFN 单独仍未获益 |
+| [0038-OFF](inference-sets/records/0038-cpu-weight-share/README.md) | 35B CPU | 关闭前缀，FFN 和词表分路计算 | 诊断 | 前缀为零，分路计算 FFN 和输出词表，2/4/8 路 9.465/10.622/11.214 t/s | 同批处理引擎对照，仍共享模型与注意力权重 |
+| [0038-FFN](inference-sets/records/0038-cpu-weight-share/README.md) | 35B CPU | 常驻共享专家与路由专家三矩阵跨请求复用 | 实验保留 | 2/4/8 路首测 +1.06%、+2.61%、−6.36%，8 路首批等待偏高 | 同题输出一致，8 路反序单列 |
+| [0038-ALL](inference-sets/records/0038-cpu-weight-share/README.md) | 35B CPU | FFN 加词表投影共享 | 实验保留 | 2/4/8 路首测 +1.09%、+11.59%、+9.91%，32 题全同 | waves 缺省 all，单轮结果非稳态保证 |
+| [0037-PACK](inference-sets/records/0037-cpu-waves/README.md) | 35B CPU | Q4 基础和差值转换，消除切换组双份读取 | 实验保留 | [转换日志](inference-sets/records/0037-cpu-waves/pack.txt) 共 40 层 85.86 秒，独立文件 30498049652 字节 | 从可信 0036 缓存转换，原文件保留 |
+| [0037-SENSE](inference-sets/records/0037-cpu-waves/README.md) | 35B CPU | 逐层相对误差排序与回退 | 诊断 | 1280 个真实专家样本，误差最高第 38 层 7.22%，高误差十层回退 | 样本是校准代理量，整模型另测 |
+| [0037-SHARE](inference-sets/records/0037-cpu-waves/README.md) | 35B CPU | 共享导引投影、分组矩阵和跨路复用 | 实验保留 | 八路混合解码复用 16447 个专家位置，20.40%，每份投影对应 8 次判断 | 保留主引擎可选入口，未单独消融 |
+| [0037-BASE](inference-sets/records/0037-cpu-waves/README.md) | 35B CPU | 全 Q8 单路及 2/4/8 路 | 诊断 | 单路 8.57，两路 10.74，四路 11.40，八路 12.32 t/s | 同进程行布局，关闭 MTP，按总解码速度计 |
+| [0037-MIX](inference-sets/records/0037-cpu-waves/README.md) | 35B CPU | 按层回退与按需补偿单路及 2/4/8 路 | 实验保留 | 首测 6.93、10.55、12.33、13.39 t/s，八路 13.75 GiB | 不同输出长度影响吞吐，满载另测 |
+| [0037-FULL](inference-sets/records/0037-cpu-waves/README.md) | 35B CPU | 8 路长输出持续并发 | 诊断 | 8 路各输出 64 token，63 轮全员活跃，12.24 → 13.76 t/s，峰值 13.90 → 13.50 GiB | 仅此固定负载一轮，不作稳定提速或质量断言 |
+| [0037-REPEAT](inference-sets/records/0037-cpu-waves/README.md) | 35B CPU | 单路原题逆序复测两组 | 诊断 | 单路复测 8.93 与 8.43 t/s，两轮合并 8.74 与 7.61。首轮 ID 8 长尾未复现 | 结果逐题一致，未证实混合提速 |
+| [0037-OLD](inference-sets/records/0037-cpu-waves/README.md) | 35B CPU | 上轮失败原题 8 路复测 | 诊断 | 8 路旧题复测，混合组星期推算恢复，计数仍错，交集和日程有错误 | 未通过质量等价，保持 Q8 默认 |
+| [0037-QA](inference-sets/records/0037-cpu-waves/README.md) | 35B CPU | 并发隔离与回答质量 | 诊断 | 两组 2、4、8 路分别与同精度单路逐 token 一致。封闭新题严格 19 与 21，内容均 23/24，ID 10 一句要求退步 | 不能证明质量等价 |
+| [0036-PACK](inference-sets/records/0036-cpu-guided/README.md) | 35B CPU | 0033 校准与全量双精度专家打包 | 实验保留 | 40 层 10240 专家，122.31 秒，双份 64 通道，单专家磁盘数据 3170304 字节 | 绑定原 Q8 清单，独立目录，适用于行布局 |
+| [0036-LONG](inference-sets/records/0036-cpu-guided/README.md) | 35B CPU | 原题 3、24、31 增加至 256 token | 诊断 | 加长 3 题 Q8 10.653、导引 10.347 t/s，导引仍漏一次休息。两组均值、JSON 合格 | 定向复测保留，不并入新题速度 |
+| [0036-QA](inference-sets/records/0036-cpu-guided/README.md) | 35B CPU | 三组独立核查 16 题 | 诊断 | 严格 Q8 8、导引 6、固定 8，导引新增失败 7、8、11，修复 14 | 16 题样本，内容复核和截断另列，不证明质量等价 |
+| [0036-Q8](inference-sets/records/0036-cpu-guided/README.md) | 35B CPU | 全 Q8 行布局新题对照 | 诊断 | 新题 32 条输出 1197 token，10.120 t/s，30 条达到上限 | 同题同程序行布局单路对照 |
+| [0036-FIX](inference-sets/records/0036-cpu-guided/README.md) | 35B CPU | 384 Q8 和 128 Q4 整模型 | 实验保留 | 10.475 t/s，比 Q8 高 3.51%，ID 3 漏一次休息，19 未按要求使用中文 | 只在显式 fixed 启用，未通过质量等价 |
+| [0036-GUIDE](inference-sets/records/0036-cpu-guided/README.md) | 35B CPU | 64 通道动态选精度整模型 | 实验保留 | 单路 10.324 t/s，比 Q8 高 2.02%，未达 12，首测第 3 题遗漏一次休息 | 可选 guided，需核查回答和复测收益 |
+| [0035-RANDOM](inference-sets/records/0035-cpu-hybrid/README.md) | 35B CPU | 相同精度比例的随机分组与纯 Q4 对照 | 诊断 | 同预算重要度分配比随机分组误差降低 28.13% 和 18.81%，全 Q4 相对 L2 14.38% | 需更大独立校准及全模型质量测试 |
+| [0035-LAYOUT](inference-sets/records/0035-cpu-hybrid/README.md) | 35B CPU | 按层、专家及验证宽度在线选行列布局 | 实验保留 | 32 题 1204 ID 同，9.768 → 10.072 t/s，P95 220.4 → 225.7 ms | 需 AIOS_CPU_LAYOUT_AUTO=1 和 0034 列缓存，非默认 |
+| [0035-LONG](inference-sets/records/0035-cpu-hybrid/README.md) | 35B CPU | 同一 256 ID 长回答，两种布局策略 | 部分通过 | 256 ID 一致，9.667 → 9.414 t/s，P95 202.2 → 211.1 ms | 负载与恢复策略仍影响结论 |
+| [0035-GUIDE](inference-sets/records/0035-cpu-hybrid/README.md) | 35B CPU | 由校准激活和专家权重生成小型通道预测器，提前选择 448 个通道 | 不采用 | 32 维预测保留 448，强激活召回 92.23%，相对 L2 27.99%，236.08 μs 慢于 218.99 | 只留实验代码，需更准且廉价的预测 |
+| [0035-MIX](inference-sets/records/0035-cpu-hybrid/README.md) | 35B CPU | 校准通道重要度，Q8 与 Q4 分别计算 | 实验保留 | 384 或 256 个通道用 Q8，其余 Q4，载荷 −11.75% 或 −23.50%，相对 L2 5.28% 或 8.15% | 仅真实专家核，未接整模型生成 |
+| [0035-JOINT](inference-sets/records/0035-cpu-hybrid/README.md) | 35B CPU | 预测器与 Q8/Q4 联合计算 | 不采用 | 384 Q8 加预测跳行 238.53 μs，相对 L2 28.40% | 误差和耗时都增加，不用于解码 |
+| [0034-FIXED](inference-sets/records/0034-cpu-columns/README.md) | 35B CPU | 手动单步 MTP 与导引，原布局和列布局固定长题 | 诊断 | 178 次调用均匹配，256 ID 一致，9.554 → 9.438 t/s，−1.21% | 读取等待下降未转成生成收益，默认仍用原布局 |
+| [0034-REV](inference-sets/records/0034-cpu-columns/README.md) | 35B CPU | 0034 相同 32 题反向启动，两组重新空策略 | 部分通过 | 反序 10.811 → 10.879 t/s，四组 ID 全同，合并 10.328 → 10.903 | 两轮提升幅度差异大，保留显式实验入口 |
+| [0034-PACK](inference-sets/records/0034-cpu-columns/README.md) | 35B CPU | 专家 Down 预排为按列连续的 Q8 数值和 FP32 尺度 | 已采用 | 可选列缓存新增 11.25 GiB，24.429 秒生成，5.932 秒完整校验 40 层 | 本机可信主干 Q8_0，显式指定独立新目录 |
+| [0034-AB](inference-sets/records/0034-cpu-columns/README.md) | 35B CPU | 同一程序原布局与列布局单路实测 | 部分通过 | 32 题 1230 ID 一致，9.886 → 10.928 t/s，P95 245.6 → 217.3 ms | 单轮混有读取与调度变化，追加反序 |
+| [0034-LONG](inference-sets/records/0034-cpu-columns/README.md) | 35B CPU | 列布局重启长回答回归 | 部分通过 | 256 ID 一致，历史恢复 Combined 与 Chain，9.747 → 8.974 t/s，P95 221.1 → 232.3 ms | 不能作为普遍提速依据，追加固定策略对照 |
+| [0033-THRESH](inference-sets/records/0033-cpu-sparse/README.md) | 35B CPU | 以激活绝对值均值的 1/32 到 1/4 作阈值，免排序 | 诊断 | 最快阈值 208.32 μs、相对 L2 0.232%，保留所有列 204.61 μs | 先测列布局的整机收益，未合入 |
+| [0033-ACTIVE](inference-sets/records/0033-cpu-sparse/README.md) | 35B CPU | 按真实中间激活保留 448 和 384 通道，按列计算 down | 诊断 | Top448 和 Top384 相对 L2 0.927% 和 3.167%，均慢于按列全保留 | 另测免排序阈值 |
+| [0033-ZERO](inference-sets/records/0033-cpu-sparse/README.md) | 35B CPU | 40 层全部路由专家 Q8 精确零和结构零扫描 | 诊断 | 350.23 亿 Q8 数值中零占 0.790%，专家矩阵无全零行列或块 | 仅主干 Q8，勿按路由比例判断权重稀疏度 |
+| [0033-MASK](inference-sets/records/0033-cpu-sparse/README.md) | 35B CPU | 按 32 个权重位图无损打包再展开 | 不采用 | 160 组无损解压一致，体积增加 11.04% | 更高零密度时再试 |
+| [0033-DENSE](inference-sets/records/0033-cpu-sparse/README.md) | 35B CPU | 专家 FFN 按通道能量压至 448 和 384 宽度 | 不采用 | 448 和 384 宽专家核分别快 11.96% 和 33.77%，相对 L2 39.72% 和 56.13% | 误差过大，未接入推理 |
+| [0033-SWITCH](inference-sets/records/0033-cpu-switch/README.md) | 35B CPU | 保持阶段按短窗口调整预测深度 | 实验保留 | 32 题延伸 15 次回落 13 次，重启 2 次延伸 2 次回落 | 仅 MTP 自动模式保持期，复查相同起点 |
+| [0033-OVERLAP](inference-sets/records/0033-cpu-switch/README.md) | 35B CPU | 先发起缺失专家读取，再批量计算共享专家 | 实验保留 | 联合对照等待 12.602 → 12.256 ms，长题 9.285 → 9.858 ms | 需隔离读取和选型影响 |
+| [0033-AB](inference-sets/records/0033-cpu-switch/README.md) | 35B CPU | 快速复评和读取重叠，单路新题 | 部分通过 | 1248 ID 一致，9.898 → 10.253 t/s，P95 233.045 → 232.387 ms | 新题单轮，需反序复测 |
+| [0033-LONG](inference-sets/records/0033-cpu-switch/README.md) | 35B CPU | 重启策略后长回答回归 | 部分通过 | 重启 256 ID 一致，9.506 → 9.505 t/s，P95 226.8 → 216.8 ms | 历史起点不同，未证实稳定收益 |
+| [0032-LONG](inference-sets/records/0032-cpu-latency/README.md) | 35B CPU | 重启后复用策略，固定 256 token 长回答 | 部分通过 | 重启均命中，256 ID 一致，9.627 → 8.918 t/s，间隔 P95 189.6 → 238.0 ms | 负载切换应提前复核保留策略 |
+| [0032-BUDGET](inference-sets/records/0032-cpu-latency/README.md) | 35B CPU | 按条件命中率伸缩预测链 | 实验保留 | 32 题按命中率截短 4 次，重启长题 15 次，均逐 ID 一致 | 自动模式 Chain 和 Combined，复查跨负载切换 |
+| [0032-TAIL](inference-sets/records/0032-cpu-latency/README.md) | 35B CPU | 调度加入超时成本 | 实验保留 | 240 ms 软目标，32 题截短 78 次，间隔 P95 213.1 → 219.6 ms | AIOS_CPU_LATENCY_MS=0 可关闭延迟项，不能保证时限 |
+| [0032-SHARE](inference-sets/records/0032-cpu-latency/README.md) | 35B CPU | 最多五位置共享专家矩阵 | 实验保留 | 第三位置起复用 18708 次，等待 12.531 → 13.182 ms/输出 | 单路同题联合结果，需相同路由轨迹复测 |
+| [0032-DEEP](inference-sets/records/0032-cpu-latency/README.md) | 35B CPU | 固定数列深链回归 | 诊断 | 128 ID 一致，14.199 → 13.569 t/s，间隔 P95 292.7 → 213.2 ms | 高可预测数列需权衡停顿和吞吐 |
+| [0032-AB](inference-sets/records/0032-cpu-latency/README.md) | 35B CPU | 动态深度、延迟与共享联合单路对照 | 部分通过 | 1248 ID 一致，9.652 → 10.185 t/s，26/32 题更快，超 240 ms 从 26 增至 30 次 | 可选自动模式，未达 10.5，需隔离策略选择影响 |
+| [0031-DEEP](inference-sets/records/0031-cpu-reuse/README.md) | 35B CPU | 高可预测序列的五位置验证 | 诊断 | 数列 128 ID 与无预测一致，两组四步各 14 次全中 | 高重复序列不代表正常问答 |
+| [0031-CACHE](inference-sets/records/0031-cpu-reuse/README.md) | 35B CPU | 按模型和硬件持久化策略与进度 | 部分通过 | 重启 history=true，复用 Combined，进度 244，校验异常重新探测 | 仅自动模式，策略与请求状态分离 |
+| [0031-PROBE](inference-sets/records/0031-cpu-reuse/README.md) | 35B CPU | 六次探测与延长保持 | 部分通过 | 252/700→84/670→42/581，重启占 7.23% | 短请求可能主要处于试跑 |
+| [0031-CHAIN](inference-sets/records/0031-cpu-reuse/README.md) | 35B CPU | 递归三至四步 MTP，五位置验证 | 部分通过 | 1210 ID 一致，首次三步 20 次，四步 41 次中全中 21、部分 17、全拒 3 | 默认自动路径上限 4，注意尾延迟和状态备份 |
+| [0031-READ](inference-sets/records/0031-cpu-reuse/README.md) | 35B CPU | 复用读通道滚动预取下一位置 | 实验保留 | 数列等待读取 5.551→4.418 ms，长题 8.455→8.531 ms | 保持原 24 读线程，普通任务收益未定 |
+| [0031-GGUF](inference-sets/records/0031-cpu-reuse/README.md) | 0.6B/4B CPU | GGUF 跨进程策略复用 | 部分通过 | 各两进程 96 ID 一致，重启均命中，恢复 1/7 步上限 | 固定题验证，不推断吞吐 |
+| [0031-AB](inference-sets/records/0031-cpu-reuse/README.md) | 35B CPU | 0030 冻结版与本版首次、复用对照 | 实验保留 | 1210 ID 一致，单路 9.390→10.154→10.239 t/s | P95 间隔 246→322 ms，未证实稳定收益 |
+| [0030-REPEAT](inference-sets/records/0030-cpu-scheduler/README.md) | 35B CPU | 复核首轮异常等待 | 实验保留 | 同程序复测 1214 ID 一致，9.776→10.004，+2.33% | 超长等待未复现，P95 间隔 206→236 ms，待反序 |
+| [0030-LONG](inference-sets/records/0030-cpu-scheduler/README.md) | 35B CPU | 单题 256 ID 调度回退 | 诊断 | 本版 256 ID 与 0029 相同，9.389→9.428 t/s | 单题选中 Joint，差异小 |
+| [0030-SCHED](inference-sets/records/0030-cpu-scheduler/README.md) | 通用 CPU | 按已确认 token 墙钟代价轮测与回退 | 实验保留 | 主库按确认耗时轮测，三轮 Combined→Native→Native | AIOS_CPU_AUTO=1，长尾变差，默认关 |
+| [0030-CHAIN](inference-sets/records/0030-cpu-scheduler/README.md) | 35B CPU | 两步 MTP 三位置验证与双边界回退 | 部分通过 | 两步 116 次，全中 83、部分 22、全拒 11，输出一致 | 递归 MTP 可选，未分离净收益 |
+| [0030-SHARE](inference-sets/records/0030-cpu-scheduler/README.md) | 35B CPU | 相邻位置相交专家共用 Q8 行 | 部分通过 | 复测两位置共用 25506 次专家投影，逐 ID 一致 | 仅相邻前两个路由交集，未测独立收益 |
+| [0030-VOTE](inference-sets/records/0030-cpu-scheduler/README.md) | 35B CPU | MTP 和小导引联合置信度 | 实验保留 | 93 次导引候选，参与 15 次均获确认 | 与 MTP 重叠，未证明独立提速 |
+| [0030-KV](inference-sets/records/0030-cpu-scheduler/README.md) | 35B CPU | 按显式 FP16 设置运行调度器，历史回归 | 诊断 | 自动调度 FP16/FP32 固定两题 80 ID 均与 0029 一致 | 仅精度探针，未作为默认 |
+| [0030-GGUF](inference-sets/records/0030-cpu-scheduler/README.md) | 0.6B 和 4B CPU | 动态选择贪心、短草稿、长链 | 部分通过 | 0.6B 和 4B 各 96 ID 一致，均完成一次选优 | 仅验证通路，未证明吞吐收益 |
+| [0030-AB](inference-sets/records/0030-cpu-scheduler/README.md) | 35B CPU | 0030 原生 MTP+公共头对照自动调度，32 题单路 | 诊断 | 1214 ID 一致，首轮 9.776→0.906 t/s，题号 10 等待 1179.5 秒 | 保留整轮证据，单列 REPEAT |
+| [CORE-LONG](records/cpu-common-20261218/README.md) | 35B CPU Q8_0 | 交付程序，仅公共头与原生 MTP | 诊断 | 最终程序 256 ID 与 0028 相同，255 步 8.893 t/s | 单长题未到 10.5 或 15 |
+| [CORE-EXPAND](records/cpu-common-20261218/README.md) | 通用 CPU Q4 FFN | 按稠密层形状选择解包缓存、分块和流式融合 | 实验保留 | 全宽度核检查及两种 GGUF 各 96 ID 通过 | 默认关闭，需权衡常驻内存 |
+| [0029-HEADER](inference-sets/records/0029-cpu-common/README.md) | Qwen4-35B-A3B Q8_0 CPU | 同轮主库回归仅保留公共模板与原生 MTP | 部分通过 | 32 题首字全部提前，4.686→2.759 秒，1225 ID 一致 | 10.143 t/s，整轮少 23.38%，连续问答可选 |
+| [CORE-ROUTE](records/cpu-common-20261218/README.md) | Qwen4-35B-A3B Q8_0 CPU | 以复用距离优化各层专家缓存预算 | 诊断 | 256 ID 相同，重分配 136 槽，9.129→9.247 | 未命中减少 143，波动大于收益，默认关闭 |
+| [0029](inference-sets/records/0029-cpu-common/README.md) | Qwen4-35B-A3B Q8_0 CPU | 合并主库、导引、矩阵调度、预重排、模板缓存，88 槽 | 实验保留 | 1225 ID 一致，10.190→9.055，首字中位 4.686→3.234 秒 | 整轮省 13.8%，解码退步 11.14%，组合默认关 |
+| [0029-LONG](inference-sets/records/0029-cpu-common/README.md) | Qwen4-35B-A3B Q8_0 CPU | 主库 256 token 固定题 | 诊断 | 256 ID 相同，历史 8.555→9.425 t/s | 单题不作稳态达标证据 |
+| [CORE-TILES](records/cpu-common-20261218/README.md) | 通用 CPU 与 Qwen4-35B-A3B | Q4/Q6 VNNI 分块、共享、融合、分派 | 实验保留 | 主库 Q4/Q6 在线择核与共享，0.6B 及 4B 各 96 ID 一致 | 仅原生宽并发路径，未证实单路提速 |
+| [CORE-GUIDE](records/cpu-common-20261218/README.md) | 通用 CPU 与 Qwen4-35B-A3B | 模型专属隐藏状态导引训练与加载 | 实验保留 | 三模型均已训练，35B 为 73164 字节，30/46 接受 | 逐 ID 验证，无独立净加速证据 |
+| [CORE-PREFIX](records/cpu-common-20261218/README.md) | 通用 CPU 与 Qwen4-35B-A3B | 公共前缀完整状态快照 | 部分通过 | 0029 复用 465 个位置，32 题首字全更早 | 每个请求只恢复公共头，后续解码未提速 |
+| [CORE-STATE](records/cpu-common-20261218/README.md) | 通用 CPU 与 Qwen4-35B-A3B | 混合精度 KV 与回退 | 诊断 | FP16 KV 固定两题 80 ID 同 FP32 | 样本不足，保留 FP32 默认 |
+| [CORE-POLICY](records/cpu-common-20261218/README.md) | 通用 CPU 与 Qwen4-35B-A3B | Q8 双位置、调度与动态验证 | 实验保留 | 主库 238 个键、40960 行草稿重排，0029 整组退步 11.14% | 分开控制，回退至原生 MTP 阈值 |
+| [0028-BA](inference-sets/records/0028-qwen4-mtp/README.md) | Qwen4-35B-A3B Q8_0 CPU | 同 0028 反序 MTP 开→关 | 实验保留 | [反序](inference-sets/records/0028-qwen4-mtp/reverse/compare.json) 8.235 → 10.233，31/32 提速，1221 ID 一致。合计 8.264 → 10.199 | 显式 AIOS_Q4_MTP。固定 256 token 仅 8.555，p95 变长 |
+| [0028](inference-sets/records/0028-qwen4-mtp/README.md) | Qwen4-35B-A3B Q8_0 CPU | 88 槽，同版 AIOS_Q4_MTP 开关，双位置验证，置信度 1.5 | 实验保留 | [逐题](inference-sets/records/0028-qwen4-mtp/compare.json) 8.292 → 10.165，1221 ID 一致，p95 157 → 193 ms | 仅本次串行平均，检查反序复现 |
+| [PAIR-PIPE](records/qwen4-pair-20261218/README.md) | Qwen4-35B-A3B Q8_0 CPU | 第二位置真路由提前读、并行备份 | 诊断 | [同版回归](records/qwen4-pair-20261218/plain-check.json) 8.041 → 8.555，77/104 接受，256 ID 全对 | 仅一次，需新题验证 |
+| [PAIR-SPEC](records/qwen4-pair-20261218/README.md) | Qwen4-35B-A3B Q8_0 CPU | MTP 限词表加置信度，双位置验证及拒绝回退 | 诊断 | [自由生成](records/qwen4-pair-20261218/spec.txt) 77/104，256 ID 全对，8.127 t/s，低于历史 8.520 | 预读等待高，改测第二位置精确调度 |
+| [PAIR-MTP](records/qwen4-pair-20261218/README.md) | Qwen4-35B-A3B Q8_0 CPU | 原生单层 MTP 逐位置预测 | 诊断 | 全词表 143/255，均值 16.05 ms，按成功跳两步重算 90/165 | 全量盲猜未过门槛，改试限制草稿词表和置信度筛选 |
+| [PAIR-MV](records/qwen4-pair-20261218/README.md) | Qwen4-35B-A3B Q8_0 CPU | 两向量共用权重读取，8 线程 | 诊断 | 12 轮平均两次独立投影 → 共享，输出层 23.75 → 12.44 ms，QKV 5.23 → 3.79 ms，逐位一致 | [原始日志](records/qwen4-pair-20261218/mv.txt)，仅用于已知两个输入的场景 |
+| [PAIR-TRACE](records/qwen4-pair-20261218/README.md) | Qwen4-35B-A3B Q8_0 CPU | 0027 固定轨迹两位置回放 | 诊断 | 256 个 ID 一致，127 对均值 234.928 → 173.190 ms | 零成本草稿也需命中 73.19% 才能达标，继续测 MTP |
+| [0027](inference-sets/records/0027-qwen4-io/README.md) | Qwen4-35B-A3B Q8_0 CPU | 8 线程 88 槽，复用缓冲、直接读、top8 预取、并行循环、AVX-512，a850a6703f9e 对 51bceef8a2d5 | 部分通过 | [32 题](inference-sets/0027-2f2fd13227c49d0a.tsv)，[对照](inference-sets/records/0027-qwen4-io/compare.json) 5.329 → 8.409，+57.8%，全部输出一致，工作集 8.38 → 13.35 GiB | 保留实验例程，88 槽显式启用。未达 10，单消除等待仍不足，下一步验证多位置权重复用 |
+| [0027-LONG](inference-sets/records/0027-qwen4-io/long-check.json) | Qwen4-35B-A3B Q8_0 CPU | 8 线程 88 槽，直接读取和预取，复测 0026 固定题 | 部分通过 | [256 token](inference-sets/records/0027-qwen4-io/sustained.txt) 逐 ID 和停止一致，5.173 → 8.520，+64.7% | 仅验证本次单路连续生成，未达 10，内存占用上升 |
+| [IO-5](records/qwen4-io-20261218/diag5.txt) | Qwen4-35B-A3B Q8_0 CPU | 8 线程、88 槽，top8 中预取至多两个，延后等待，融合门控 | 诊断 | 固定题 40 个 ID 与 IO-2 至 IO-4 一致，8.27 token/s，首字 5.30 秒 | [调试条件](records/qwen4-io-20261218/README.md)，组合转入 0027 验证 |
+| [IO-4](records/qwen4-io-20261218/diag4.txt) | Qwen4-35B-A3B Q8_0 CPU | AIOS_Q4_THREADS=12 对 8 线程，预取开 | 诊断 | 同题同 40 个 ID，解码 8.1400 → 8.1952，进程 CPU 时间 51.015 → 71.015 秒 | 额外 CPU 成本高，暂留 8 线程。单题不作选型验收 |
+| [IO-3](records/qwen4-io-20261218/diag3.txt) | Qwen4-35B-A3B Q8_0 CPU | 注意力前 top7 预取最多 2 个缺失专家 | 诊断 | 同题 40 个 ID 一致，解码 8.1400，首字 5.07 秒，较 IO-2 首字变慢 | [调试中](records/qwen4-io-20261218/README.md)，独立新题与反序复测后再判断 |
+| [IO-2](records/qwen4-io-20261218/diag2.txt) | Qwen4-35B-A3B Q8_0 CPU | 循环状态并行、缺失专家分行、top8 预测不开预取 | 诊断 | 固定下雨题生成 40 个 token，解码 7.2574，首字 4.79 秒 | 仅作 IO-3 的调试对照，题目不同于 IO-1 |
+| [IO-1](records/qwen4-io-20261218/diag1.txt) | Qwen4-35B-A3B Q8_0 CPU | 8 线程、80 槽、缓冲复用、异步直接读取、AVX-512 | 诊断 | 1+1 冒烟题与 0026 修正后 12 个 ID 一致，解码 6.6137 | 同时改了多项，早期逐版摘要未留，不能分摊算法收益 |
+| [0026](inference-sets/records/0026-qwen4-q8/summary.json) | Qwen4-35B-A3B Q8_0 CPU DDR + 文件 | 8 线程，每层缓存 48 专家，BF16 查表，MTP 关 | 部分通过 | 32 题解码 5.247，首字中位 8.42 秒，峰值 8.38 GiB。[256 token](inference-sets/records/0026-qwen4-q8/sustained.txt) 5.173。每步 190.58 ms，分配与读取合计指标 79.09 ms，包含文件缓存，无法单独归因 SSD | [下一步](inference-sets/records/0026-qwen4-q8/README.md)先分开分配与读计时、复用缓冲，验证对齐再测预取和 MTP |
+| [0026-GATE](inference-sets/records/0026-qwen4-q8/README.md) | Qwen4-35B-A3B Q8_0 CPU | 线性注意力输出门 SiLU → sigmoid | 已修复 | 原 4B 入口拒绝权重。独立例程初版[乱码](inference-sets/records/0026-qwen4-q8/chat1.txt)，按模型配置修正后[回答 2](inference-sets/records/0026-qwen4-q8/chat2.txt)。仅冒烟通过 | 保留 sigmoid。更换模型先读 output_gate_type，不能照搬激活函数 |
+| [0025-06](inference-sets/records/0025-cpu-tiles/transfer-summary.json) | Qwen3-0.6B Q4_K_M CPU DDR | GenericModel，TILE_MODE 关闭 off / 形状 shape / 在线 learn | 实验保留 | 单/8/48/64 路关闭 94.27/303.67/497.63/515.94，形状 91.28/303.92/529.22/563.91，在线 92.46/308.24/535.48/565.18。2528 条对照一致，只有两轮 | [高并发候选](../../tools/cpu-tiles/README.md)。低并发未触发，勿当作减速证据。固定长度生成，遇 EOS 也继续 |
+| [0025-A](inference-sets/records/0025-cpu-tiles/fresh-summary.json) | Qwen3-4B Q4_K_M CPU DDR | ROUTE_MAP 逐层选核 A 对 main，TILE_MODE=shape / learn | 实验保留 | 单/4/8/48/64 路 A 为 26.51/69.76/108.61/161.41/162.40，main 前三档 21.57/59.53/98.88。形状 B 保留多数收益，在线 C 单路 26.55 但 8 路较 A −3.44% | [保留 A](../../tools/cpu-tiles/README.md)。跨模型优先 B，C 需降低探索成本。main 最多 8 路 |
+| [0025-S](inference-sets/records/0025-cpu-tiles/report.html) | Qwen3-4B Q4_K_M CPU DDR | TILE_MODE=share / joint，寄存器和缓存临时解包共享 | 不采用 | 64 路估算解包少 43.96%，强制共享全程较 B −5.46%，四轮全输。临时数组成本是推测，没测寄存器溢出。可选共享也未稳定胜 A | 仅在改变数据布局或能直接确认访存代价后复查 |
+| [0025-F](inference-sets/records/0025-cpu-tiles/fresh-summary.json) | Qwen3-4B Q4_K_M CPU | TILE_MODE=att / ffn / shape，注意力与 FFN 拆分 | 实验保留 | 64 路满槽，相对同程序关闭新策略，仅注意力 +4.33%，仅 FFN +10.56%，两项 +12.13%。满槽和全程不同 | 优先 FFN，不能相加。4 路组合 −0.52% 需单查 |
+| [0024](inference-sets/records/0024-cpu-route/fresh-summary.json) | Qwen3-4B Q4_K_M CPU | ROUTE_MAP 逐层逐矩阵动态内核，route 对 flow 和 lean | 实验保留 | 全程单路 26.61，48/64 路满槽较 flow +11.82%/+11.73%，各胜四轮。8 路满槽较 lean −0.34% | [作为 A 基线](../../tools/cpu-route/README.md)。表绑定矩阵布局，换模型看 0025 |
+| [0023-C](inference-sets/records/0023-cpu-pipe/fresh-summary.json) | Qwen3-4B Q4_K_M CPU DDR | FFN_PIPE=cache / all，Q4 常驻解包缓存 | 不采用 | 单路 flow 23.29 → cache 17.43，常驻额外 1068.75 MiB，三项全开各档均慢于 flow | 不默认全开。只有减少额外读写或改变缓存布局才值得再试 |
+| [0023-D](inference-sets/records/0023-cpu-pipe/report.html) | Qwen3-4B Q4_K_M CPU | FFN_PIPE=dynamic / stream / lean，动态分块和流式融合 | 实验保留 | 流式单路 24.75、8 路 101.15。动态 64 路 144.18。相对 flow 的优势在反序轮不稳，组合单路 23.13 | [分档选核](../../tools/cpu-pipe/README.md)，见 0024 |
+| [0022](inference-sets/records/0022-cpu-ffn/fresh-summary.json) | Qwen3-4B Q4_K_M CPU | FFN Gate Up Down 跨请求复用、共享解包和调度 fast / flow | 实验保留 | 持续 8 路新题 main 94.09、pick 92.91、flow 99.69，较 main +5.96%。48/64 路较上版 −0.11%/+0.56%。Q6 有顺序波动 | [沿用 flow 对照](../../tools/cpu-ffn/README.md)。不把调度收益全归给内核 |
+| [0021](inference-sets/records/0021-cpu-share/holdout-summary.json) | Qwen3-4B Q4_K_M CPU | pick 恢复输入配额、条件预测和共享词表 | 部分通过 | 固定 8 路较 main +7.88%，新题持续 8 路 −2.37%。持续 4 路 +13.70%，48/64 路较旧 dev +13.03%/+14.30% | [保留高并发对照](../../tools/cpu-share/README.md)，8 路不得用固定题宣称修复，见 0022 |
+| [0020](inference-sets/records/0020-cpu-share/summary.json) | Qwen3-4B Q4_K_M CPU | opt / tune，合并 K/V 展开、压低多路预测和共享词表 | 不采用 | opt 没有稳定改善，tune 新题 4 路 54.26，旧 dev 62.46。统一限制使能受益的混合长度预测机会减少 | [改条件式 pick](../../tools/cpu-share/README.md)，另出 0021 |
+| [0019](inference-sets/records/0019-cpu-load-high/summary.json) | Qwen3-4B Q4_K_M CPU | 持续补位、计算宽度、预测链长 1/3/7 | 不采用 | 48 路宽 64 短链两轮 +3.13%/−0.74%。24 路长链少 23 次前向，计算位置 5577 → 6678，吞吐 −13.08% | 只有减少实际计算位置或提高接受率后再扩长链 |
+| [0018](inference-sets/records/0018-cpu-load/summary.json) | Qwen3-4B Q4_K_M CPU | 8 至 64 路动态宽度、持续补入 | 实验保留 | 128 请求同宽 8/48/64 路 93.61/128.70/128.08，首字 P95 为 0.55/4.64/9.73 秒。扩容牺牲延迟 | [比较同档和同队列](../../tools/cpu-load/README.md)，37.49% 是对本轮 8 路，不能当作对 main 的提升 |
+| [0017](inference-sets/records/0017-cpu-chain/summary.json) | Qwen3-4B Q4_K_M CPU | CHAIN=1 整条预测链计价 | 部分通过 | 相对 0015 单/2/4/8 路和混合少 16/24/10/4/6 次前向，吞吐 +2.06%/+4.24%/+1.53%/+3.49%/−0.73%。仅 2 路配对区间全正 | [保留 2 路研究](../../tools/cpu-chain/README.md)。8 路同时活跃阶段未省前向 |
+| [0016](inference-sets/records/0016-cpu-consensus/summary.json) | Qwen3-4B Q4_K_M CPU | 首猜多数投票替换动态预测 | 不采用 | 首猜替换 38 次、命中 19 次，净多采纳 5 个。单路 22.566 → 22.584，混合 40.262 → 40.468，不足以证明稳定收益 | [沿用上版](../../tools/cpu-consensus/README.md)，有更强置信度筛选再试 |
+| [0015](inference-sets/records/0015-hidden-backends/report.html) | Qwen3-4B Q4_K_M CPU GPU Packed Tensor | HEAD_MODE=adaptive 隐藏状态动态候选 | 实验保留 | 首测单路 CPU/Packed/Tensor +22.47%/+6.09%/+13.67%，混合 −2.18%/−0.15%/+2.54%。CPU 交替单路 +12.88% | [限单路研究](../AIOS-Qwen3-hidden-backends-20261217.md)，混合不稳，Packed 还要检查输出间隔 |
+| [0014](inference-sets/records/0014-hidden-heads/results.json) | Qwen3-4B Q4_K_M GPU Tensor | 隐藏状态近邻预测独立复验 | 不采用 | 单路 +2.88%，混合 −0.50%，复验没有重现 0013 的幅度 | [改动态候选](../AIOS-Qwen3-hidden-heads-20261217.md)，不把首测外推 |
+| [0013](inference-sets/records/0013-hidden-heads/results.json) | Qwen3-4B Q4_K_M GPU Tensor | 隐藏状态复用、近邻最多七步 | 实验保留 | 单路 +14.46%，混合 +5.93%。首测不足以证明可泛化 | 见 0014 独立题集，未改默认 |
+| [0012](inference-sets/records/0012-tensor-branch/results.json) | Qwen3-4B Q4_K_M GPU Tensor | 推测解码第二分支，18 层 | 不采用 | 关闭预测 111.84，原方案 153.25，第二分支 109.87。输出一致，新增分支没有抵消成本 | [保留原推测](../AIOS-Qwen3-tensor-branch-20261217.md)，更便宜的分支再试 |
+| [0011](inference-sets/records/0011-route/results.json) | Qwen3-4B Q4_K_M CPU | 第 2 层动态预测、分组加载和按需补算 | 不采用 | 输出一致，权重少 117.57 KiB，表项多 132.07 KiB，Gate/Up 耗时 +12.36%，中位 40.66 → 38.69 | [暂停此布局](../AIOS-Qwen3-route-20261216.md)，索引与补算成本真正下降后再试 |
+| [0010](inference-sets/records/0010-cluster/results.json) | Qwen3-4B Q4_K_M CPU | 神经元共同激活聚类、权重重排和静态跳算 | 不采用 | 完整重排投影访问量不变，吞吐 −1.96%。跳算两档仅 +1.13%/+1.33%，分别改变 32 题中的 16 题和 30 题 | [同输出要求下排除](../AIOS-Qwen3-cluster-20261216.md)，需要可验证的跳过条件 |
+| [0009](inference-sets/records/0009-ffn/single-results.json) | Qwen3-4B Q4_K_M CPU | 36 层 FFN 神经元激活和消融 | 诊断 | 屏蔽末层 2290 / 7640 号分别改变 17 / 0 题。局部样本零变化无法证明安全删除 | [只用于选取候选](../AIOS-Qwen3-FFN-20261216.md)，需独立留出集 |
+| [0008](inference-sets/records/0008-final-cpu.txt) | Qwen3-4B Q4_K_M CPU | 最终版与调度拆分、隔离重编译 | 回退 | [反序合并](inference-sets/records/0008-reverse-cpu.txt) 47.11 → 46.36。[拆分](inference-sets/records/0008-isolated.txt) −3.13%。[同二进制](inference-sets/records/0008-uniform.txt)不能当独立改动 | [重编](inference-sets/records/0008-matched.txt)吞吐近同、首字仍退。原因未定，保留上轮控制台 |
+| [0007](inference-sets/records/0007-final-tensor.txt) | Qwen3-4B Q4_K_M GPU Tensor | 共享接口最终版 | 诊断 | 335.23 → 338.43，但首字 P95 +8.1%，8 路 −0.6% | 维持计算策略，不认定稳定提速 |
+| [0006](inference-sets/records/0006-final-packed.txt) | Qwen3-4B Q4_K_M GPU Packed | 设备 KV + 模板复用最终组合 | 已采用 | 187.50 → 193.63，首字中位 223.57 → 175.37 ms，前向 542 → 530，间隔 P95 基本持平 | [保留组合](../AIOS-Qwen-workloads-20261216.md)，预算不足时回退模板计算 |
+| [0005](inference-sets/records/0005-workers.txt) | Qwen3-4B Q4_K_M CPU | 小任务缩小唤醒组 | 回退 | 首字快 4.19%，单路 23.26 → 20.13，整套 50.12 → 48.55 | 保留原线程池。唤醒开销有新证据后再改 |
+| [0004](inference-sets/records/0004-tensor.txt) | Qwen3-4B Q4_K_M GPU Tensor | 共享模板接口影响 | 诊断 | 首测 344.18 → 336.61，[倒序重编](inference-sets/records/0004-reverse-tensor.txt) 335.05 → 335.21，未复现 | 不归因于接口，见 0007 新题 |
+| [0003](inference-sets/records/0003-spare.txt) | Qwen3-4B Q4_K_M GPU Packed | 重新分配预填充剩余位置 | 回退 | 8 路 +1.65%，单/2/4 路 −0.22%/−0.83%/−0.61% | 不全局开启，先能区分负载 |
+| [0002](inference-sets/records/0002-prefix.txt) | Qwen3-4B Q4_K_M GPU Packed | 固定三 token 模板前缀复用 | 已采用 | 首字 233.97 → 189.78 ms，182.83 → 188.39，间隔 P95 略增 | 只共享固定模板，私有页按工作区隔离 |
+| [0001](inference-sets/records/0001-mem.txt) | Qwen3-4B Q4_K_M GPU Packed | 移除闲置主机 KV | 已采用 | 省 144 MiB 数组，[正反序合计](inference-sets/records/0001-mem2.txt) 184.79 → 184.30。保留理由是节省内存 | 不计速度收益，组合效果看 0006 |
+| [MAIN](records/cpu-main-replay-20261217/summary.json) | Qwen3-4B Q4_K_M CPU | 0018 对历史 main d05af3d 固定题 | 诊断 | 天空 +5.05%，4/8 路 −6.03%/−3.67%。跨日条件未控制 | [同场复查](../../tools/cpu-main-replay/README.md)，以 0020–0022 的相同负载为准 |
+| [POWER](records/sky-power-20261217/results.json) | Qwen3-4B Q4_K_M CPU DDR5-5200 | 内存带宽、功耗、缓存和大数组争用 | 诊断 | 4/8/12 核顺序读 47.19/46.75/46.93 GB/s。监测下天空基线 21.54，两核读小数组 21.11，大数组 10.46，额外流量显著影响吞吐 | [历史根因未定](../../tools/sky-power/README.md)。换内存、控制器计数可用或负载改变再查 |
+| [FIVE](records/sky-five-20261217/00-auto.log) | Qwen3-4B Q4_K_M CPU DDR | 五项全开 AIOS_CPU_THREADS=12 AIOS_CPU_REPACK=1 AIOS_CPU_FORECAST=3 AIOS_PINNED=1 AVX-512 VNNI 绑核、按批分核、重排和推测解码 | 已采用 | 固定天空题历史环境 22.929，main 23.241，实验副本 22.650，额外隐藏状态预测 22.244。五项已核实，未分离单项贡献 | [按运行日志确认](../../tools/sky-diagnosis/README.md)，不能只看环境变量 |
+| [SKY](records/sky-replay-20261217/result.json) | Qwen3-4B Q4_K_M CPU | 天空题 27.199 复跑，隐藏预测关/开 | 未复现 | 原程序 22.215，交替关/开 21.297/21.894，输出匹配。历史差距原因未确定 | [固定题证据](../../tools/sky-replay/README.md)。无同时间段硬件记录不能重建原条件 |
+
+### 12 月 16 日单项开关
+
+下面各项按[当时冻结的程序](../AIOS-Qwen-host-20261216.md)分别对照。编号链接到逐项报告，部分原始日志只保存在本机 output 目录，换机器要先核对文件是否存在。
+
+| 编号与证据 | 模型与路径 | 算法与配置 | 决定 | 实测与理由 | 复用条件或再试前提 |
+| --- | --- | --- | --- | --- | --- |
+| [P1](../AIOS-Qwen-host-tuning-20261216.md) | Qwen3-4B Q4_K_M GPU Packed | 输出归一化和选取留在 GPU | 已采用 | 减少隐藏态往返，8 路 324.32 → 329.24 | 保持 CPU 求和顺序，重新验证换精度的输出 |
+| [P2](../AIOS-Qwen-host-tuning-20261216.md) | Qwen3-4B Q4_K_M GPU Packed | 预填充扩到 16 | 回退 | 8 路前向 82 → 73，首字慢 4.9%，间隔 P95 +5.7% | 前向变少不足以证明提速 |
+| [P3](../AIOS-Qwen-host-tuning-20261216.md) | Qwen3-4B Q4_K_M GPU Packed | Q4 流式读取 | 回退 | 8 路吞吐 −1.1%，首字慢 1.5% | 换内核或布局后复查 |
+| [P4](../AIOS-Qwen-host-tuning-20261216.md) | Qwen3-4B Q4_K_M GPU Packed | 四位置预测 | 回退 | 天空前向 65 → 52，摘要吞吐 −8%，间隔 P95 +49% | 候选质量或验证成本改变再试 |
+| [T1](../AIOS-Qwen-host-tuning-20261216.md) | Qwen3-4B Q4_K_M GPU Tensor | 重分空闲预测位置 | 回退 | 4 路 +1%，2 路 −0.3% | 需按并发限制 |
+| [T2](../AIOS-Qwen-host-tuning-20261216.md) | Qwen3-4B Q4_K_M GPU Tensor | 低并发扩大预测窗口 | 回退 | 2 路 −9%，间隔 P95 +26.8% | 验证成本下降后再试 |
+| [T3](../AIOS-Qwen-host-tuning-20261216.md) | Qwen3-4B Q4_K_M GPU Tensor | 扩大 CUDA Graph 覆盖 | 回退 | 单路中位 +7.6% 但对照自身波动大，4 路 −0.2% | 先控制基线漂移 |
+| [T4](../AIOS-Qwen-host-tuning-20261216.md) | Qwen3-4B Q4_K_M GPU Tensor | ask 控制台使用设备 KV | 已采用 | 移除 144 MiB 闲置主机数组，私有峰值 3319.93 → 3172.70 MiB，常规总时间持平 | 保留内存收益，不外推为显存节约 |
+| [C1](../AIOS-Qwen-host-tuning-20261216.md) | Qwen3-4B Q4_K_M CPU | Q6 合并 5–8 位置 | 回退 | 8 路吞吐 −15.2%，间隔 P95 +37.7% | 不要仅凭位置数合并 |
+| [C2](../AIOS-Qwen-host-tuning-20261216.md) | Qwen3-4B Q4_K_M CPU | 64 位置预填充，短输入提前完成 | 已采用 | 4 路间隔 P95 +11.8%，8 路首字两次快 16.1%/18.0% | 仅限 8 路满载，保留小并发原行为 |
+| [C3](../AIOS-Qwen-host-tuning-20261216.md) | Qwen3-4B Q4_K_M CPU | 四头共享 KV 转换 | 回退 | 8 路 −1.3%，限制小批后单路两题 −1.3%/−2.4% | 重做 KV 布局后再试 |
+| [C4](../AIOS-Qwen-host-tuning-20261216.md) | Qwen3-4B Q4_K_M CPU | 宽预填充暂存区复用 | 回退 | 8 路首字快 3.9%，吞吐 −1.8%，间隔 P95 +11.9% | 先改善尾延迟 |
+| [C5](../AIOS-Qwen-host-tuning-20261216.md) | Qwen3-4B Q4_K_M CPU | 扩大小批线程限制 | 回退 | 4 路吞吐 −1.4%，首字慢 8.7% | 保留原分核策略 |
+
+### 更早的主机版本
+
+以下是历史版本的主要决定，版本号只说明当时实现。旧版任务与后续正式题集不同。另见[早期并发验收](../AIOS-Qwen-concurrency.md)、[来宾 CPU 记录](../AIOS-guest-qwen.md)、[终端及独立参考对照](../../BENCHMARK.md)。[优化评审](../AIOS-Qwen-optimization-review.md)和[资源推演](../AIOS-Qwen-resource-experiment.md)中的预测值不能填入实测栏。
+
+| 编号与证据 | 模型与路径 | 算法与配置 | 决定 | 实测与理由 | 复用条件或再试前提 |
+| --- | --- | --- | --- | --- | --- |
+| [HYBRID](../AIOS-Qwen-hybrid.md) | Qwen3-4B Q4_K_M CPU GPU | CUDA 按矩阵行拆分 | 历史版本 | 512 MiB 权重预算触发 CPU 回退，短算例仍答 161 | 只验证预算回退，不能推断整卡峰值或速度最优 |
+| [V18](../AIOS-Qwen-tensor.md) | Qwen3-4B Q4_K_M GPU | Tensor 早期问答 | 历史版本 | 流式计数遗漏部分多字节字符 token | 普通问答以 v19 完整响应核对 |
+| [V19](../AIOS-Qwen-v19.md) | Qwen3-4B Q4_K_M GPU | 输入打包复用、设备输出头 | 历史版本 | 普通 8 路 626.13，完整输出匹配外部参考 18/24 | 整体验收未通过，不能只看吞吐 |
+| [V20](../AIOS-Qwen-v20.md) | Qwen3-4B Q4_K_M GPU | 混合批处理、CUDA Graph | 历史版本 | 持续补位 306 → 117 次前向，886.32 → 1242.12，首字中位变慢 | 当时保留 20p，吞吐与首字分开 |
+| [V21](../AIOS-Qwen-v21.md) | Qwen3-4B Q4_K_M GPU | 历史候选按需分配 | 历史版本 | 持续补位 1286.51 → 1356.73，首字改善，全程 P95 增加 | 热重复不能当冷请求 |
+| [V22](../AIOS-Qwen-v22.md) | Qwen3-4B Q4_K_M GPU | 空位验证本请求预测 | 历史版本 | 8 题依次单路 103.13 → 136.08，512 个输出 ID 一致 | 保留逐 token 验证 |
+| [V23](../AIOS-Qwen-v23.md) | Qwen3-4B Q4_K_M GPU | TensorService 并发扩容 | 历史版本 | 8/48 路分批总吞吐 705.20/1569.24 | 限主机扩容，不改变默认服务容量 |
+| [V24](../AIOS-Qwen-v24.md) | Qwen3-4B Q4_K_M GPU | 128 路调度 | 历史版本 | 128 路单批 1955.39，首字 P95 958.4 → 721.8 ms | 区分单批、突发和稳态 |
+| [V25](../AIOS-Qwen-v25.md) | Qwen3-4B Q4_K_M GPU | FP32 单路与高并发解码 | 历史版本 | 8 题单路 133.81 → 139.89，128 路合计 2226.60 | 前后版本只按配对测试比较 |
+| [V26](../AIOS-Qwen-v26.md) | Qwen3-4B Q4_K_M GPU | 权重读取、预测和内核融合 | 历史版本 | 单路配对合并 136.85 → 141.73，首轮回落 | 保留反序结果，不能只报最快轮 |
+| [V27](../AIOS-Qwen-v27.md) | Qwen3-4B Q4_K_M GPU | 跨分块复用和冷启动预测 | 历史版本 | 80–128 路逻辑读取少约 46%–47%。另 40 题冷启动提案 137.06 → 134.41 | 冷启动改动回退，逻辑读取单列 |
+| [V28](../AIOS-Qwen-v28.md) | Qwen3-4B Q4_K_M GPU | 混合精度 FP8、FP16 KV | 历史版本 | 格式测试通过，FP16 KV 的 8 路数字题不一致 | 不作为同精度替代，需重新对齐 |
+| [V29](../AIOS-Qwen-v29.md) | Qwen3-4B Q4_K_M GPU | Q4 输出层融合 | 历史版本 | 词表临时写入少 87.5%，128 路 2392.14 → 2375.75 | 局部写入收益未转为高并发提速 |
+| [V30](../AIOS-Qwen-v30.md) | Qwen3-4B Q4_K_M GPU | 固定模板复用和调度 | 历史版本 | 128 路 2365.28 → 2494.48，首字 P95 616.62 → 432.54 ms | 增加计算的单路备选分支已撤回 |
+| [V31](../AIOS-Qwen-v31.md) | Qwen3-4B Q4_K_M GPU | 权重布局、单路推测 | 历史版本 | 权重少 46.76 MiB，128 题单路 139.94 → 141.28 | 固定题与多题分开 |
+| [V32](../AIOS-Qwen-v32.md) | Qwen3-4B Q4_K_M GPU | QKV 合并投影和预测 | 历史版本 | 1–8 列每次前向少 72 个内核，单路两轮 +3.53%/+6.16% | 内部 8124 token 匹配，外部 8 路仍仅 18/24 |
+| [V33](../AIOS-Qwen-v33.md) | Qwen3-4B Q4_K_M CPU | 从单线程改并行投影、权重复用 | 历史版本 | 同题 v32 单线程到 v33 12 线程全程 3.85 → 12.34 | 线程和实现同时变化，不作单因素归因 |
+| [V44](../AIOS-Qwen-v44.md) | Qwen3-4B Q4_K_M CPU | 16 行重排、AVX-512 VNNI、FP16 KV、推测解码 | 历史版本 | 同题 12 线程 v33 到 v44 全程 12.337 → 20.491，65 → 48 次前向，采纳 16 个 | v34–44 合并效果。当前 4B 生效核对看 FIVE |

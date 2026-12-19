@@ -1,27 +1,33 @@
 //! Windows host placement. Mapped metadata, embeddings and norms remain read-only.
+pub mod adaptive;
 pub mod aios_fmt;
 mod cpu;
+pub mod guide;
+pub mod q8;
+pub mod q8_packed;
+pub mod qwen4;
+pub mod reuse;
+pub mod scheduler;
+pub use transposed::{print_stats as print_tile_stats, reset_stats as reset_tile_stats};
 pub mod frontier;
 pub mod generic;
+mod generic_guide;
 pub mod gguf;
 #[allow(dead_code)]
 mod gpu;
 pub mod kvcache;
 mod mapping;
+mod working_set;
 pub mod onnx;
 mod prefetch;
 pub mod safetensors;
 mod transposed;
 mod tune;
-pub use cpu::Pool;
 use crate::{Projection, Projector};
+pub use cpu::Pool;
 pub use mapping::Model;
 use std::{
-    collections::HashMap,
-    fs::File,
-    os::windows::fs::OpenOptionsExt,
-    path::Path,
-    sync::Arc,
+    collections::HashMap, fs::File, os::windows::fs::OpenOptionsExt, path::Path, sync::Arc,
     time::Instant,
 };
 use tune::{RATIOS, Tune};

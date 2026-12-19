@@ -680,6 +680,28 @@ fn load_stacked_or_split_experts(
 
 #[inline]
 fn rms_norm(x: &[f32], weight: &[f32], eps: f32, out: &mut [f32]) {
+    #[cfg(target_feature = "avx512f")]
+    if x.len() >= 16 && x.len() % 16 == 0 {
+        unsafe {
+            use std::arch::x86_64::*;
+            let mut acc = _mm512_setzero_ps();
+            let mut i = 0;
+            while i < x.len() {
+                let v = _mm512_loadu_ps(x.as_ptr().add(i));
+                acc = _mm512_fmadd_ps(v, v, acc);
+                i += 16;
+            }
+            let inv = _mm512_set1_ps(1.0 / (_mm512_reduce_add_ps(acc) / (x.len() as f32) + eps).sqrt());
+            let mut i = 0;
+            while i < x.len() {
+                let v = _mm512_loadu_ps(x.as_ptr().add(i));
+                let w = _mm512_loadu_ps(weight.as_ptr().add(i));
+                _mm512_storeu_ps(out.as_mut_ptr().add(i), _mm512_mul_ps(_mm512_mul_ps(v, inv), w));
+                i += 16;
+            }
+            return;
+        }
+    }
     let mut ss = 0.0f32;
     for &v in x {
         ss += v * v;
@@ -692,6 +714,28 @@ fn rms_norm(x: &[f32], weight: &[f32], eps: f32, out: &mut [f32]) {
 
 #[inline]
 fn rms_norm_inplace(x: &mut [f32], weight: &[f32], eps: f32) {
+    #[cfg(target_feature = "avx512f")]
+    if x.len() >= 16 && x.len() % 16 == 0 {
+        unsafe {
+            use std::arch::x86_64::*;
+            let mut acc = _mm512_setzero_ps();
+            let mut i = 0;
+            while i < x.len() {
+                let v = _mm512_loadu_ps(x.as_ptr().add(i));
+                acc = _mm512_fmadd_ps(v, v, acc);
+                i += 16;
+            }
+            let inv = _mm512_set1_ps(1.0 / (_mm512_reduce_add_ps(acc) / (x.len() as f32) + eps).sqrt());
+            let mut i = 0;
+            while i < x.len() {
+                let v = _mm512_loadu_ps(x.as_ptr().add(i));
+                let w = _mm512_loadu_ps(weight.as_ptr().add(i));
+                _mm512_storeu_ps(x.as_mut_ptr().add(i), _mm512_mul_ps(_mm512_mul_ps(v, inv), w));
+                i += 16;
+            }
+            return;
+        }
+    }
     let mut ss = 0.0f32;
     for &v in x.iter() {
         ss += v * v;
@@ -706,30 +750,56 @@ fn rms_norm_inplace(x: &mut [f32], weight: &[f32], eps: f32) {
 fn apply_rope(vec: &mut [f32], num_heads: usize, head_dim: usize, rope_dim: usize, pos: usize, base: f32, neox: bool) {
     let half = rope_dim / 2;
     let p = pos as f32;
-    for h in 0..num_heads {
-        let head = &mut vec[h * head_dim..(h + 1) * head_dim];
-        if neox {
+    thread_local! {
+        static ROPE_CACHE: std::cell::RefCell<(usize, u32, Vec<f32>, usize, Vec<f32>, Vec<f32>)> =
+            const { std::cell::RefCell::new((0, 0, Vec::new(), usize::MAX, Vec::new(), Vec::new())) };
+    }
+    ROPE_CACHE.with(|cell| {
+        let mut c = cell.borrow_mut();
+        let base_bits = base.to_bits();
+        if c.0 != rope_dim || c.1 != base_bits {
+            c.0 = rope_dim;
+            c.1 = base_bits;
+            c.2.clear();
+            c.2.extend((0..half).map(|i| base.powf(-2.0 * (i as f32) / (rope_dim as f32))));
+            c.3 = usize::MAX;
+            c.4.resize(half, 0.0);
+            c.5.resize(half, 0.0);
+        }
+        if c.3 != pos {
+            c.3 = pos;
+            let (_, _, ref inv, _, ref mut sin_v, ref mut cos_v) = *c;
             for i in 0..half {
-                let freq = base.powf(-2.0 * (i as f32) / (rope_dim as f32));
-                let angle = p * freq;
-                let (s, c) = angle.sin_cos();
-                let x0 = head[i];
-                let x1 = head[i + half];
-                head[i] = x0 * c - x1 * s;
-                head[i + half] = x0 * s + x1 * c;
-            }
-        } else {
-            for i in 0..half {
-                let freq = base.powf(-2.0 * (i as f32) / (rope_dim as f32));
-                let angle = p * freq;
-                let (s, c) = angle.sin_cos();
-                let x0 = head[2 * i];
-                let x1 = head[2 * i + 1];
-                head[2 * i] = x0 * c - x1 * s;
-                head[2 * i + 1] = x0 * s + x1 * c;
+                let (s, cs) = (p * inv[i]).sin_cos();
+                sin_v[i] = s;
+                cos_v[i] = cs;
             }
         }
-    }
+        let sin_v = &c.4;
+        let cos_v = &c.5;
+        for h in 0..num_heads {
+            let head = &mut vec[h * head_dim..(h + 1) * head_dim];
+            if neox {
+                for i in 0..half {
+                    let s = sin_v[i];
+                    let cs = cos_v[i];
+                    let x0 = head[i];
+                    let x1 = head[i + half];
+                    head[i] = x0 * cs - x1 * s;
+                    head[i + half] = x0 * s + x1 * cs;
+                }
+            } else {
+                for i in 0..half {
+                    let s = sin_v[i];
+                    let cs = cos_v[i];
+                    let x0 = head[2 * i];
+                    let x1 = head[2 * i + 1];
+                    head[2 * i] = x0 * cs - x1 * s;
+                    head[2 * i + 1] = x0 * s + x1 * cs;
+                }
+            }
+        }
+    });
 }
 
 #[inline]
@@ -1042,7 +1112,7 @@ impl TensorSource for AiosSource<'_> {
 }
 
 /// Generic, architecture-agnostic, multi-format Transformer runtime
-/// Persistent zero-allocation scratch workspace for up to 8-token batched forwards.
+/// Persistent zero-allocation scratch workspace for batched forwards (8 by default).
 struct BatchScratch {
     x: Vec<f32>,
     norm: Vec<f32>,
@@ -1059,7 +1129,15 @@ struct BatchScratch {
 
 impl BatchScratch {
     fn new(cfg: &ModelConfig) -> Self {
-        const MAX_B: usize = 8;
+        let max_b = if transposed::shared_pick_supported() {
+            std::env::var("AIOS_CPU_BATCH")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(8)
+                .clamp(8, 64)
+        } else {
+            8
+        };
         let h = cfg.hidden_size;
         let q_dim = cfg.num_heads * cfg.head_dim;
         let kv_dim = cfg.num_kv_heads * cfg.head_dim;
@@ -1068,22 +1146,109 @@ impl BatchScratch {
             .max(cfg.expert_ffn_size)
             .max(cfg.expert_shared_ffn_size);
         Self {
-            x: vec![0.0f32; MAX_B * h],
-            norm: vec![0.0f32; MAX_B * h],
-            q: vec![0.0f32; MAX_B * q_dim],
-            k: vec![0.0f32; MAX_B * kv_dim],
-            v: vec![0.0f32; MAX_B * kv_dim],
-            attn_out: vec![0.0f32; MAX_B * q_dim],
-            proj: vec![0.0f32; MAX_B * h],
-            acts: vec![zero_activation(); MAX_B],
-            gate_buf: vec![0.0f32; MAX_B * max_ffn],
-            up_buf: vec![0.0f32; MAX_B * max_ffn],
+            x: vec![0.0f32; max_b * h],
+            norm: vec![0.0f32; max_b * h],
+            q: vec![0.0f32; max_b * q_dim],
+            k: vec![0.0f32; max_b * kv_dim],
+            v: vec![0.0f32; max_b * kv_dim],
+            attn_out: vec![0.0f32; max_b * q_dim],
+            proj: vec![0.0f32; max_b * h],
+            acts: vec![zero_activation(); max_b],
+            gate_buf: vec![0.0f32; max_b * max_ffn],
+            up_buf: vec![0.0f32; max_b * max_ffn],
             exp_out: vec![0.0f32; h],
         }
     }
 }
 
 /// (supports GGUF, HuggingFace Safetensors single/sharded, ONNX, and AIOS `.aios`).
+#[derive(Clone, Copy)]
+struct HiddenEntry {
+    bits: [u64; 4],
+    next: [u32; 6],
+    len: u8,
+}
+
+#[derive(Default)]
+struct HiddenBank {
+    buckets: HashMap<u32, Vec<HiddenEntry>>,
+    misses: u8,
+}
+
+impl HiddenBank {
+    #[inline]
+    fn sign_bits(hidden: &[f32]) -> [u64; 4] {
+        let mut out = [0u64; 4];
+        let n = hidden.len();
+        if n == 0 {
+            return out;
+        }
+        for i in 0..256usize {
+            let idx = (i * n) >> 8;
+            if hidden[idx] >= 0.0 {
+                out[i >> 6] |= 1u64 << (i & 63);
+            }
+        }
+        out
+    }
+
+    fn propose(&self, tok: u32, bits: [u64; 4], max_len: usize, dst: &mut Vec<u32>) -> usize {
+        if max_len == 0 {
+            return 0;
+        }
+        let Some(bucket) = self.buckets.get(&tok) else {
+            return 0;
+        };
+        let mut best_dist = usize::MAX;
+        let mut best_idx = 0usize;
+        for (idx, e) in bucket.iter().enumerate() {
+            let dist = ((e.bits[0] ^ bits[0]).count_ones()
+                + (e.bits[1] ^ bits[1]).count_ones()
+                + (e.bits[2] ^ bits[2]).count_ones()
+                + (e.bits[3] ^ bits[3]).count_ones()) as usize;
+            if dist < best_dist {
+                best_dist = dist;
+                best_idx = idx;
+            }
+        }
+        let same = 256usize.saturating_sub(best_dist);
+        let mut want = match same {
+            224.. => 6,
+            208.. => 4,
+            196.. => 2,
+            186.. => 1,
+            _ => 0,
+        };
+        if self.misses >= 2 {
+            want = want.min(1);
+        }
+        let entry = &bucket[best_idx];
+        let take = want.min(max_len).min(entry.len as usize);
+        dst.extend_from_slice(&entry.next[..take]);
+        take
+    }
+
+    fn record_trace(&mut self, trace: &[(u32, [u64; 4])]) {
+        for i in 0..trace.len().saturating_sub(1) {
+            let (tok, bits) = trace[i];
+            let mut next = [0u32; 6];
+            let len = (trace.len() - 1 - i).min(6);
+            for j in 0..len {
+                next[j] = trace[i + 1 + j].0;
+            }
+            let bucket = self.buckets.entry(tok).or_default();
+            if bucket.len() >= 64 {
+                bucket.remove(0);
+            }
+            bucket.push(HiddenEntry {
+                bits,
+                next,
+                len: len as u8,
+            });
+        }
+    }
+}
+
 pub struct GenericModel {
     backing: ModelBacking,
     pub format: ModelFormat,
@@ -1096,6 +1261,9 @@ pub struct GenericModel {
     pool: Pool,
     weight_precision: Option<Precision>,
     scratch: BatchScratch,
+    pub(super) guide_policy: Option<super::scheduler::Scheduler<usize>>,
+    prefix_cache: Option<(Vec<u32>, PagedKvCache)>,
+    hidden_bank: HiddenBank,
 }
 
 impl GenericModel {
@@ -1276,8 +1444,9 @@ impl GenericModel {
             s.clone()
         } else {
             let dir = path.parent().ok_or("onnx path has no parent dir")?;
-            std::fs::read_to_string(dir.join("config.json"))
-                .map_err(|e| format!("ONNX missing metadata config_json and sidecar config.json: {e}"))?
+            std::fs::read_to_string(dir.join("config.json")).map_err(|e| {
+                format!("ONNX missing metadata config_json and sidecar config.json: {e}")
+            })?
         };
         let config = config_from_hf_json(&cfg_str)?;
         let src = OnnxSource {
@@ -1592,6 +1761,9 @@ impl GenericModel {
             pool,
             weight_precision,
             scratch,
+            guide_policy: super::scheduler::enabled().then(|| super::scheduler::Scheduler::new(vec![0, 1, 7])),
+            prefix_cache: None,
+            hidden_bank: HiddenBank::default(),
         })
     }
 
@@ -1599,6 +1771,13 @@ impl GenericModel {
         self.weight_precision
     }
 
+    pub(super) fn policy_config(&self)->String {
+        format!("generic:{:?}:{:?}:{:?}:{}:{}:{}",self.format,self.kv.storage(),self.weight_precision,self.pool.threads(),self.pool.dispatch_threads(1),self.lm_head.as_transposed().is_some())
+    }
+    pub(super) fn guide_features(&self, row: usize) -> &[f32] {
+        let width = self.config.hidden_size;
+        &self.scratch.norm[row * width..(row + 1) * width]
+    }
     pub fn reset(&mut self) {
         self.kv.clear();
     }
@@ -1615,7 +1794,8 @@ impl GenericModel {
         }
 
         let mut x = vec![0.0f32; h];
-        self.emb.decode_row(&self.backing, token_id as usize, &mut x)?;
+        self.emb
+            .decode_row(&self.backing, token_id as usize, &mut x)?;
 
         let mut norm = vec![0.0f32; h];
         let mut q = vec![0.0f32; q_dim];
@@ -1824,6 +2004,14 @@ impl GenericModel {
                     for m in [&mut trip.gate, &mut trip.up, &mut trip.down] {
                         if m.repack_in_place(&self.backing, &mut self.pool) {
                             count += 1;
+                            // Expand dense Q4 FFN matrices only on explicit request.
+                            if transposed::pipe_mode() & 1 != 0
+                                && let WeightMatrix::Transposed { mat, .. } = m
+                            {
+                                if matches!(mat, Transposed::Q4 { tiled: false, .. }) {
+                                    mat.expand();
+                                }
+                            }
                         }
                     }
                 }
@@ -1880,13 +2068,42 @@ impl GenericModel {
 
     /// Fast prompt prefill: skips the LM head on all intermediate prompt tokens and only runs
     /// LM head on the very last prompt token, returning the first generated token ID.
+    /// Precompute and snapshot a shared prompt prefix (e.g. chat/system header)
+    /// so subsequent requests with the same prefix restore KV in O(1) without recomputing it.
+    pub fn cache_prefix(&mut self, prefix: &[u32]) -> Result<(), String> {
+        if prefix.is_empty() {
+            self.prefix_cache = None;
+            return Ok(());
+        }
+        self.reset();
+        let mut pos_base = 0usize;
+        for chunk in prefix.chunks(8) {
+            let _ = self.forward_chunk_greedy(chunk, pos_base, true, false)?;
+            pos_base += chunk.len();
+        }
+        let snap = self.kv.snapshot_prefix(prefix.len());
+        self.prefix_cache = Some((prefix.to_vec(), snap));
+        Ok(())
+    }
+
     pub fn prefill_greedy(&mut self, prompt: &[u32]) -> Result<u32, String> {
         if prompt.is_empty() {
             return Err("empty prompt".into());
         }
-        let chunks: Vec<&[u32]> = prompt.chunks(8).collect();
-        let last_idx = chunks.len() - 1;
         let mut pos_base = 0usize;
+        let tail = if let Some((ref cached_ids, ref snap)) = self.prefix_cache
+            && !cached_ids.is_empty()
+            && cached_ids.len() < prompt.len()
+            && prompt.starts_with(cached_ids)
+        {
+            self.kv.restore_prefix(snap);
+            pos_base = cached_ids.len();
+            &prompt[cached_ids.len()..]
+        } else {
+            prompt
+        };
+        let chunks: Vec<&[u32]> = tail.chunks(8).collect();
+        let last_idx = chunks.len() - 1;
         let mut first_tok = 0u32;
         for (ci, chunk) in chunks.into_iter().enumerate() {
             let skip_lm = ci < last_idx;
@@ -2263,6 +2480,27 @@ impl GenericModel {
 
         // Fast batched prefill (LM head only on final prompt token)
         let mut cur = self.prefill_greedy(prompt)?;
+        let last_prefill_row = {
+            let tail_len = if let Some((ref cached_ids, _)) = self.prefix_cache
+                && !cached_ids.is_empty()
+                && cached_ids.len() < prompt.len()
+                && prompt.starts_with(cached_ids)
+            {
+                prompt.len() - cached_ids.len()
+            } else {
+                prompt.len()
+            };
+            let rem = tail_len % 8;
+            if rem == 0 { 7 } else { rem - 1 }
+        };
+        let mut cur_bits = HiddenBank::sign_bits(self.guide_features(last_prefill_row));
+        let mut trace: Vec<(u32, [u64; 4])> = if speculate {
+            let mut v = Vec::with_capacity(max_new);
+            v.push((cur, cur_bits));
+            v
+        } else {
+            Vec::new()
+        };
         let mut forwards = prompt.len().div_ceil(8);
         let mut pos = prompt.len();
         let mut generated = Vec::with_capacity(max_new);
@@ -2283,48 +2521,57 @@ impl GenericModel {
         prev = cur;
 
         let mut accepted_spec = 0usize;
-        let max_draft = 2usize; // Optimal batch<=3 on dual-CCD Zen 4 (minimizes miss penalty)
+        let max_draft = 6usize;
 
         while generated.len() < max_new {
             let mut draft = Vec::with_capacity(1 + max_draft);
             draft.push(cur);
+            let mut used_bank = false;
             if speculate {
                 let want = max_draft.min(max_new - generated.len() - 1);
-                // 1. Try longest-suffix match in history (len 3, 2, 1) — captures exact multi-token phrases!
-                let mut filled = 0usize;
-                'suffix: for k in (1..=3).rev() {
-                    if history.len() <= k {
-                        continue;
-                    }
-                    let tail = &history[history.len() - k..];
-                    for start in (0..history.len() - k).rev() {
-                        if &history[start..start + k] == tail {
-                            let take = want.min(history.len() - (start + k));
-                            for j in 0..take {
-                                draft.push(history[start + k + j]);
-                                filled += 1;
+                // 0. Zero-cost sign-bit hidden-state nearest-neighbor bank (< 1 us)
+                let bank_n = self.hidden_bank.propose(cur, cur_bits, want, &mut draft);
+                let mut filled = bank_n;
+                if bank_n > 0 {
+                    used_bank = true;
+                } else {
+                    // 1. Try longest-suffix match in history (len 4, 3, 2, 1)
+                    'suffix: for k in (1..=4).rev() {
+                        if history.len() <= k {
+                            continue;
+                        }
+                        let tail = &history[history.len() - k..];
+                        for start in (0..history.len() - k).rev() {
+                            if &history[start..start + k] == tail {
+                                let cap = if k >= 2 { want.min(4) } else { want.min(2) };
+                                let take = cap.min(history.len() - (start + k));
+                                for j in 0..take {
+                                    draft.push(history[start + k + j]);
+                                    filled += 1;
+                                }
+                                break 'suffix;
                             }
-                            break 'suffix;
                         }
                     }
-                }
-                // 2. Extend remaining draft slots via bigram / unigram chain
-                let mut p2 = prev2;
-                let mut p1 = prev;
-                for &t in &draft[1..] {
-                    p2 = p1;
-                    p1 = t;
-                }
-                while filled < want {
-                    let cand = bigram
-                        .get(&(p2, p1))
-                        .copied()
-                        .or_else(|| unigram.get(&p1).copied());
-                    let Some(c) = cand else { break };
-                    draft.push(c);
-                    p2 = p1;
-                    p1 = c;
-                    filled += 1;
+                    // 2. Extend remaining draft slots (up to 2) via bigram / unigram chain
+                    let mut p2 = prev2;
+                    let mut p1 = prev;
+                    for &t in &draft[1..] {
+                        p2 = p1;
+                        p1 = t;
+                    }
+                    let chain_cap = want.min(2);
+                    while filled < chain_cap {
+                        let cand = bigram
+                            .get(&(p2, p1))
+                            .copied()
+                            .or_else(|| unigram.get(&p1).copied());
+                        let Some(c) = cand else { break };
+                        draft.push(c);
+                        p2 = p1;
+                        p1 = c;
+                        filled += 1;
+                    }
                 }
             }
 
@@ -2336,6 +2583,10 @@ impl GenericModel {
                 let tok = preds[matched];
                 generated.push(tok);
                 history.push(tok);
+                if speculate {
+                    let b = HiddenBank::sign_bits(self.guide_features(matched));
+                    trace.push((tok, b));
+                }
                 unigram.insert(prev, tok);
                 if prev2 != u32::MAX {
                     bigram.insert((prev2, prev), tok);
@@ -2348,11 +2599,22 @@ impl GenericModel {
                     break;
                 }
             }
+            if used_bank {
+                if matched == 0 {
+                    self.hidden_bank.misses = self.hidden_bank.misses.saturating_add(1);
+                } else {
+                    self.hidden_bank.misses = 0;
+                }
+            }
 
             if generated.len() < max_new {
                 let bonus = preds[matched];
+                cur_bits = HiddenBank::sign_bits(self.guide_features(matched));
                 generated.push(bonus);
                 history.push(bonus);
+                if speculate {
+                    trace.push((bonus, cur_bits));
+                }
                 unigram.insert(prev, bonus);
                 if prev2 != u32::MAX {
                     bigram.insert((prev2, prev), bonus);
@@ -2363,6 +2625,10 @@ impl GenericModel {
             }
             pos += matched + 1;
             self.kv.truncate(pos);
+        }
+
+        if speculate {
+            self.hidden_bank.record_trace(&trace);
         }
 
         Ok((generated, forwards, accepted_spec))
@@ -2433,7 +2699,127 @@ impl GenericModel {
         Ok((generated, full_forwards, accepted_spec))
     }
 
-    /// Single batched forward step across `batch` independent concurrent streams (`1..=8`),
+    /// Universal Lossless Draft-Model Speculative Decoding:
+    /// Uses a smaller same-tokenizer `draft_model` (e.g. Qwen3-0.6B) to propose `k` candidate
+    /// tokens with adaptive draft depth, then verifies all `1 + k` positions in ONE batched
+    /// pass of `self` (e.g. Qwen3-4B). Output is 100% bit-identical to `self.generate_greedy`.
+    /// Returns `(generated_tokens, target_forwards, draft_proposed, draft_accepted)`.
+    pub fn generate_draft_verified(
+        &mut self,
+        draft_model: &mut GenericModel,
+        prompt: &[u32],
+        max_new: usize,
+        max_draft: usize,
+    ) -> Result<(Vec<u32>, usize, usize, usize), String> {
+        if prompt.is_empty() || max_new == 0 {
+            return Ok((Vec::new(), 0, 0, 0));
+        }
+        assert_eq!(
+            self.config.vocab_size, draft_model.config.vocab_size,
+            "draft and target models must share the same vocabulary"
+        );
+        let k_limit = max_draft.clamp(1, 7);
+        self.reset();
+        draft_model.reset();
+
+        // Prefill both models; target produces the first exact greedy token.
+        let mut cur = self.prefill_greedy(prompt)?;
+        let _ = draft_model.prefill_greedy(prompt)?;
+        let mut target_forwards = prompt.len().div_ceil(8);
+        let mut pos = prompt.len();
+        let mut draft_kv_len = prompt.len();
+        let mut generated = Vec::with_capacity(max_new);
+        generated.push(cur);
+
+        let mut cur_k = 4usize.min(k_limit);
+        let mut total_proposed = 0usize;
+        let mut total_accepted = 0usize;
+        let draft_layers = draft_model.layers.len();
+        let mut pending_prev: Option<u32> = None;
+
+        while generated.len() < max_new {
+            let want = cur_k.min(max_new - generated.len() - 1);
+            let mut draft = Vec::with_capacity(1 + want);
+            draft.push(cur);
+
+            if want > 0 {
+                let mut d_tok = if let Some(prev_accepted) = pending_prev.take() {
+                    // All previous draft tokens were accepted: sync `prev_accepted` + `cur` in one 2-token chunk.
+                    let out = draft_model.forward_chunk_with_layers(
+                        &[prev_accepted, cur],
+                        draft_kv_len,
+                        draft_layers,
+                        false,
+                        true,
+                    )?;
+                    draft_kv_len += 2;
+                    out[0]
+                } else {
+                    let out = draft_model.forward_chunk_with_layers(
+                        &[cur],
+                        draft_kv_len,
+                        draft_layers,
+                        false,
+                        true,
+                    )?;
+                    draft_kv_len += 1;
+                    out[0]
+                };
+                draft.push(d_tok);
+                for _ in 1..want {
+                    let out = draft_model.forward_chunk_with_layers(
+                        &[d_tok],
+                        draft_kv_len,
+                        draft_layers,
+                        false,
+                        true,
+                    )?;
+                    draft_kv_len += 1;
+                    d_tok = out[0];
+                    draft.push(d_tok);
+                }
+                total_proposed += want;
+            }
+
+            let preds = self.forward_batch_greedy(&draft, pos)?;
+            target_forwards += 1;
+
+            let mut matched = 0usize;
+            while matched + 1 < draft.len() && preds[matched] == draft[matched + 1] {
+                generated.push(preds[matched]);
+                matched += 1;
+                total_accepted += 1;
+                if generated.len() >= max_new {
+                    break;
+                }
+            }
+
+            if generated.len() < max_new {
+                let bonus = preds[matched];
+                generated.push(bonus);
+                if want > 0 && matched == want {
+                    // Draft KV has `0..pos + want` (missing `draft[want]` at `pos + want`).
+                    pending_prev = Some(draft[want]);
+                    cur_k = (cur_k + 1).min(k_limit);
+                } else {
+                    pending_prev = None;
+                    if matched == 0 && cur_k > 2 {
+                        cur_k -= 1;
+                    }
+                }
+                cur = bonus;
+            }
+            pos += matched + 1;
+            self.kv.truncate(pos);
+            let keep_draft = if pending_prev.is_some() { pos - 1 } else { pos };
+            draft_model.kv.truncate(keep_draft);
+            draft_kv_len = keep_draft;
+        }
+
+        Ok((generated, target_forwards, total_proposed, total_accepted))
+    }
+
+    /// Single batched forward step across `batch` independent concurrent streams within the configured scratch capacity,
     /// where each stream `b` reads/writes its own independent `PagedKvCache` at `positions[b]`,
     /// while ALL projection weights (QKV, O, SwiGLU, Down, LM Head) are read ONCE per step!
     fn forward_streams_step(
@@ -2445,7 +2831,7 @@ impl GenericModel {
         run_lm_head: bool,
     ) -> Result<Vec<u32>, String> {
         let batch = tokens.len();
-        debug_assert!((1..=8).contains(&batch));
+        assert!((1..=self.scratch.acts.len()).contains(&batch));
         debug_assert_eq!(positions.len(), batch);
         debug_assert_eq!(active_ids.len(), batch);
 
@@ -2596,11 +2982,38 @@ impl GenericModel {
                 FfnWeights::Dense(trip) => {
                     let inter = trip.gate.rows();
                     let can_act_inter = inter % 256 == 0 && inter <= 9728;
-                    if let (true, Some(tg), Some(tu)) =
-                        (can_act_h, trip.gate.as_transposed(), trip.up.as_transposed())
-                    {
-                        self.pool
-                            .run_swiglu_transposed(&acts[..batch], tg, tu, &mut gate_buf[..batch * inter]);
+                    #[cfg(target_feature = "avx2")]
+                    let mut streamed = false;
+                    #[cfg(not(target_feature = "avx2"))]
+                    let streamed = false;
+                    if let (true, Some(tg), Some(tu)) = (
+                        can_act_h,
+                        trip.gate.as_transposed(),
+                        trip.up.as_transposed(),
+                    ) {
+                        #[cfg(target_feature = "avx2")]
+                        if can_act_inter
+                            && transposed::pipe_mode() & 4 != 0
+                            && matches!(tg, Transposed::Q4 { tiled: false, .. })
+                            && matches!(tu, Transposed::Q4 { tiled: false, .. })
+                        {
+                            transposed::stream(
+                                &mut self.pool,
+                                tg,
+                                tu,
+                                &mut acts[..batch],
+                                &mut gate_buf[..batch * inter],
+                            );
+                            streamed = true;
+                        }
+                        if !streamed {
+                            self.pool.run_swiglu_transposed(
+                                &acts[..batch],
+                                tg,
+                                tu,
+                                &mut gate_buf[..batch * inter],
+                            );
+                        }
                     } else {
                         trip.gate.matvec_batch(
                             &self.backing,
@@ -2623,8 +3036,10 @@ impl GenericModel {
                         }
                     }
                     if can_act_inter && trip.down.as_transposed().is_some() {
-                        for b in 0..batch {
-                            acts[b].quantize(&gate_buf[b * inter..(b + 1) * inter]);
+                        if !streamed {
+                            for b in 0..batch {
+                                acts[b].quantize(&gate_buf[b * inter..(b + 1) * inter]);
+                            }
                         }
                         trip.down.matvec_batch(
                             &self.backing,
@@ -2742,8 +3157,18 @@ impl GenericModel {
             }
         }
         if let (true, Some(t_emb)) = (can_act_h, self.lm_head.as_transposed()) {
-            let picks = self.pool.run_pick_transposed(&acts[..batch], t_emb);
-            return Ok(picks[..batch].to_vec());
+            if batch > 8
+                && transposed::shared_pick_supported()
+                && matches!(t_emb, Transposed::Q6 { .. })
+            {
+                return Ok(self.pool.shared_pick(&acts[..batch], t_emb)[..batch].to_vec());
+            }
+            let mut ids = Vec::with_capacity(batch);
+            for group in acts[..batch].chunks(8) {
+                let picks = self.pool.run_pick_transposed(group, t_emb);
+                ids.extend_from_slice(&picks[..group.len()]);
+            }
+            return Ok(ids);
         }
         let mut out = Vec::with_capacity(batch);
         let mut logits = vec![0.0f32; cfg.vocab_size];
@@ -2770,7 +3195,7 @@ impl GenericModel {
     /// True Multi-Stream Continuous Batching across arbitrary concurrent requests (any GGUF,
     /// Safetensors, ONNX, `.aios`, Dense or MoE model, any KV precision up to 128K!).
     ///
-    /// Up to 8 active streams share every weight matrix read simultaneously. Finished streams
+    /// Up to the configured number of active streams share every weight matrix read simultaneously. Finished streams
     /// retire immediately and queued streams enter the freed slot without stalling other streams.
     /// Returns `(outputs_per_request, total_batched_decode_steps)`.
     pub fn generate_batch_concurrent(
@@ -2778,6 +3203,7 @@ impl GenericModel {
         prompts: &[&[u32]],
         max_new: &[usize],
     ) -> Result<(Vec<Vec<u32>>, usize), String> {
+        let limit = self.scratch.acts.len();
         let n_req = prompts.len();
         if n_req == 0 {
             return Ok((Vec::new(), 0));
@@ -2802,10 +3228,10 @@ impl GenericModel {
         let mut cur_tok = vec![0u32; n_req];
         let mut cur_pos = vec![0usize; n_req];
         let mut next_to_admit = 0usize;
-        let mut active: Vec<usize> = Vec::with_capacity(8);
+        let mut active: Vec<usize> = Vec::with_capacity(limit);
 
         // Round-robin joint cross-stream prefill admission:
-        // Admits up to `8 - active.len()` waiting requests simultaneously, prefills them
+        // Admits up to `limit - active.len()` waiting requests simultaneously, prefills them
         // lock-step across disjoint streams (1 token per stream per pass, skipping LM head
         // on all intermediate prompt tokens, and running ONE shared LM head only on steps
         // where at least one stream reaches its final prompt token!).
@@ -2817,8 +3243,8 @@ impl GenericModel {
                            cur_tok: &mut [u32],
                            cur_pos: &mut [usize]|
          -> Result<(), String> {
-            let mut newly: Vec<(usize, usize)> = Vec::with_capacity(8); // (req_id, prompt_cursor)
-            while active.len() + newly.len() < 8 && *next_to_admit < n_req {
+            let mut newly: Vec<(usize, usize)> = Vec::with_capacity(limit); // (req_id, prompt_cursor)
+            while active.len() + newly.len() < limit && *next_to_admit < n_req {
                 let id = *next_to_admit;
                 *next_to_admit += 1;
                 if prompts[id].is_empty() || max_new[id] == 0 {
@@ -2845,10 +3271,10 @@ impl GenericModel {
             }
 
             // Multi-stream joint prefill: step through all newly admitted prompts in lock-step!
-            let mut p_toks = Vec::with_capacity(8);
-            let mut p_pos = Vec::with_capacity(8);
-            let mut p_ids = Vec::with_capacity(8);
-            let mut finishing = Vec::with_capacity(8);
+            let mut p_toks = Vec::with_capacity(limit);
+            let mut p_pos = Vec::with_capacity(limit);
+            let mut p_ids = Vec::with_capacity(limit);
+            let mut finishing = Vec::with_capacity(limit);
 
             while !newly.is_empty() {
                 p_toks.clear();
@@ -2901,8 +3327,8 @@ impl GenericModel {
         )?;
 
         let mut decode_steps = 0usize;
-        let mut step_toks = Vec::with_capacity(8);
-        let mut step_pos = Vec::with_capacity(8);
+        let mut step_toks = Vec::with_capacity(limit);
+        let mut step_pos = Vec::with_capacity(limit);
 
         while !active.is_empty() {
             step_toks.clear();
@@ -3182,14 +3608,40 @@ mod tests {
                 false,
             );
         }
-        add_both("blk.0.ffn_gate_shexp.weight", "model.layers.0.mlp.shared_expert.gate_proj.weight", effn, h, 0.15, false);
-        add_both("blk.0.ffn_up_shexp.weight", "model.layers.0.mlp.shared_expert.up_proj.weight", effn, h, 0.15, false);
-        add_both("blk.0.ffn_down_shexp.weight", "model.layers.0.mlp.shared_expert.down_proj.weight", h, effn, 0.15, false);
+        add_both(
+            "blk.0.ffn_gate_shexp.weight",
+            "model.layers.0.mlp.shared_expert.gate_proj.weight",
+            effn,
+            h,
+            0.15,
+            false,
+        );
+        add_both(
+            "blk.0.ffn_up_shexp.weight",
+            "model.layers.0.mlp.shared_expert.up_proj.weight",
+            effn,
+            h,
+            0.15,
+            false,
+        );
+        add_both(
+            "blk.0.ffn_down_shexp.weight",
+            "model.layers.0.mlp.shared_expert.down_proj.weight",
+            h,
+            effn,
+            0.15,
+            false,
+        );
 
-        let mut m_gguf = GenericModel::from_bytes(gguf_w.finish(), KvStorage::Fp32, None, 2).unwrap();
-        let mut m_st = GenericModel::from_safetensors_bytes(st_w.finish(), hf_cfg, KvStorage::Fp32, None, 2).unwrap();
-        let mut m_onnx = GenericModel::from_onnx_bytes(onnx_w.finish(), None, KvStorage::Fp32, None, 2).unwrap();
-        let mut m_aios = GenericModel::from_aios_bytes(aios_w.finish(), KvStorage::Fp32, 2).unwrap();
+        let mut m_gguf =
+            GenericModel::from_bytes(gguf_w.finish(), KvStorage::Fp32, None, 2).unwrap();
+        let mut m_st =
+            GenericModel::from_safetensors_bytes(st_w.finish(), hf_cfg, KvStorage::Fp32, None, 2)
+                .unwrap();
+        let mut m_onnx =
+            GenericModel::from_onnx_bytes(onnx_w.finish(), None, KvStorage::Fp32, None, 2).unwrap();
+        let mut m_aios =
+            GenericModel::from_aios_bytes(aios_w.finish(), KvStorage::Fp32, 2).unwrap();
 
         assert_eq!(m_gguf.format, ModelFormat::Gguf);
         assert_eq!(m_st.format, ModelFormat::Safetensors);
@@ -3221,7 +3673,13 @@ mod tests {
         let bytes = build_synthetic_moe_gguf();
         let mut m = GenericModel::from_bytes(bytes, KvStorage::Fp32, None, 2).unwrap();
         let prompts: Vec<Vec<u32>> = (0..10)
-            .map(|i| vec![(i % 15) as u32 + 1, ((i * 3 + 2) % 20) as u32 + 1, ((i * 5 + 1) % 25) as u32 + 1])
+            .map(|i| {
+                vec![
+                    (i % 15) as u32 + 1,
+                    ((i * 3 + 2) % 20) as u32 + 1,
+                    ((i * 5 + 1) % 25) as u32 + 1,
+                ]
+            })
             .collect();
         let limits = [3usize, 5, 7, 4, 6, 3, 5, 4, 6, 4];
 
@@ -3242,3 +3700,5 @@ mod tests {
         }
     }
 }
+
+mod resident;

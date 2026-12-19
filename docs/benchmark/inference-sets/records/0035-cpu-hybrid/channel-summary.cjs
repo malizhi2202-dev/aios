@@ -1,0 +1,30 @@
+// Recompute sample counts and errors independently of the Rust aggregates.
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const raw=fs.readFileSync(__dirname+'/channels.txt','utf8');
+assert.match(raw,/test result: ok\. 1 passed/);
+const read=s=>Object.fromEntries([...s.matchAll(/(\w+)=([^ ]+)/g)].map(([,k,x])=>[k,isNaN(+x)?x:+x]));
+const rows=raw.trim().split(/\r?\n/),one=k=>read(rows.find(s=>s.startsWith(k)));
+const budget=one('cases=');
+const cases=rows.filter(s=>s.startsWith('sample=')).map(read);
+const summary=rows.filter(s=>s.startsWith('method=')).map(read);
+assert.equal(summary.length,6);
+assert.equal(cases.length,320*6);
+assert.equal(new Set(cases.map(v=>[v.prompt,v.pos,v.layer,v.expert].join('/'))).size,320);
+const pct=(v,p)=>v.slice().sort((a,b)=>a-b)[Math.ceil(v.length*p)-1];
+const base=summary.find(s=>s.method==='base');
+const bytes=[budget.full,budget.full,budget.full+budget.expert_guide,budget.mix384,budget.mix256,budget.mix384+budget.expert_guide];
+const methods=summary.map((s,i)=>{
+ const z=cases.filter(t=>t.method===s.method);
+ assert.equal(z.length,320);
+ assert.equal(new Set(z.map(t=>t.sample)).size,320);
+ const v=z.map(t=>t.relative);
+ const rounds=rows.filter(t=>t.startsWith('round=')).map(read).filter(t=>t.method===s.method).map(t=>t.ns/320000);
+ assert.equal(rounds.length,6);
+ const median=(pct(rounds,.5)+pct(rounds,2/3))/2;
+ assert(Math.abs(median-s.median_us)<.00001);
+ assert(Math.abs(Math.max(...v)-s.worst)<1e-6);
+ const avg=pos=>z.filter(t=>t.pos===pos).reduce((a,t)=>a+t.relative,0)/160;
+ return {...s,usMin:Math.min(...rounds),usMax:Math.max(...rounds),speed:base.median_us/s.median_us,bytes:bytes[i],saved:1-bytes[i]/budget.full,medianRel:pct(v,.5),p95Rel:pct(v,.95),meanPos1:avg(1),meanPos8:avg(8)};
+});
+console.log(JSON.stringify({budget,staticRecall:budget.static_hits/budget.important,guideRecall:budget.guide_hits/budget.important,methods},(_,x)=>typeof x==='number'?+x.toFixed(7):x,2));

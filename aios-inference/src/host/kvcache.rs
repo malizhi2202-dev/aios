@@ -14,6 +14,7 @@ use crate::precision::{KvStorage, Precision};
 
 pub const DEFAULT_PAGE_TOKENS: usize = 64;
 
+#[derive(Clone)]
 struct KvPage {
     /// Layout: `[kv_head][token_in_page][k_head_bytes]`
     k: Vec<u8>,
@@ -31,6 +32,7 @@ impl KvPage {
 }
 
 /// Paged, lazily-allocated mixed-precision KV cache for arbitrary transformer dimensions and context lengths.
+#[derive(Clone)]
 pub struct PagedKvCache {
     num_layers: usize,
     num_kv_heads: usize,
@@ -157,6 +159,44 @@ impl PagedKvCache {
         if new_len < self.len {
             self.len = new_len;
         }
+    }
+
+    /// Snapshot the first `prefix_len` tokens into a compact prefix cache.
+    pub fn snapshot_prefix(&self, prefix_len: usize) -> Self {
+        assert!(prefix_len <= self.len);
+        let keep_pages = prefix_len.div_ceil(self.page_tokens);
+        let layers = self
+            .layers
+            .iter()
+            .map(|l| l[..keep_pages.min(l.len())].to_vec())
+            .collect();
+        Self {
+            num_layers: self.num_layers,
+            num_kv_heads: self.num_kv_heads,
+            head_dim: self.head_dim,
+            storage: self.storage,
+            page_tokens: self.page_tokens,
+            k_head_bytes: self.k_head_bytes,
+            v_head_bytes: self.v_head_bytes,
+            layers,
+            len: prefix_len,
+        }
+    }
+
+    /// Restore a previously snapshotted prefix into `self` with zero heap allocation on reuse.
+    pub fn restore_prefix(&mut self, snap: &Self) {
+        assert_eq!(self.num_layers, snap.num_layers);
+        for (dst_layer, src_layer) in self.layers.iter_mut().zip(&snap.layers) {
+            for (pi, sp) in src_layer.iter().enumerate() {
+                if pi < dst_layer.len() {
+                    dst_layer[pi].k.copy_from_slice(&sp.k);
+                    dst_layer[pi].v.copy_from_slice(&sp.v);
+                } else {
+                    dst_layer.push(sp.clone());
+                }
+            }
+        }
+        self.len = snap.len;
     }
 
     /// Write one token's K and V vectors (each `num_kv_heads * head_dim` floats) at `pos` for `layer`.
@@ -449,22 +489,26 @@ impl PagedKvCache {
             let v_head_base = kh * v_stride;
 
             // Phase 1: Q·K^T for this page — decode each K ONCE and dot against all `gqa` query heads!
-            for t in 0..count {
-                let k_off = k_head_base + t * self.k_head_bytes;
-                let k_enc = &page.k[k_off..k_off + self.k_head_bytes];
-                if gqa == 1 {
-                    scores[t] = dot_encoded(k_prec, k_enc, &q_group[..hd]) * inv_sqrt_d;
-                } else {
-                    decode_slice(k_prec, k_enc, v_dec);
+            #[cfg(target_feature = "avx512f")]
+            let fp16_k_fast = k_prec == Precision::Fp16 && hd % 16 == 0;
+            #[cfg(not(target_feature = "avx512f"))]
+            let fp16_k_fast = false;
+            if fp16_k_fast {
+                #[cfg(target_feature = "avx512f")]
+                for t in 0..count {
+                    let k_off = k_head_base + t * self.k_head_bytes;
+                    let k_raw = &page.k[k_off..k_off + self.k_head_bytes];
                     let mut g = 0usize;
                     while g + 4 <= gqa {
-                        let d4 = dot4_f32(
-                            v_dec,
-                            &q_group[g * hd..(g + 1) * hd],
-                            &q_group[(g + 1) * hd..(g + 2) * hd],
-                            &q_group[(g + 2) * hd..(g + 3) * hd],
-                            &q_group[(g + 3) * hd..(g + 4) * hd],
-                        );
+                        let d4 = unsafe {
+                            fp16_dot4_avx512(
+                                k_raw,
+                                &q_group[g * hd..(g + 1) * hd],
+                                &q_group[(g + 1) * hd..(g + 2) * hd],
+                                &q_group[(g + 2) * hd..(g + 3) * hd],
+                                &q_group[(g + 3) * hd..(g + 4) * hd],
+                            )
+                        };
                         scores[g * pt + t] = d4[0] * inv_sqrt_d;
                         scores[(g + 1) * pt + t] = d4[1] * inv_sqrt_d;
                         scores[(g + 2) * pt + t] = d4[2] * inv_sqrt_d;
@@ -473,8 +517,39 @@ impl PagedKvCache {
                     }
                     while g < gqa {
                         scores[g * pt + t] =
-                            dot_f32(v_dec, &q_group[g * hd..(g + 1) * hd]) * inv_sqrt_d;
+                            unsafe { fp16_dot1_avx512(k_raw, &q_group[g * hd..(g + 1) * hd]) }
+                                * inv_sqrt_d;
                         g += 1;
+                    }
+                }
+            } else {
+                for t in 0..count {
+                    let k_off = k_head_base + t * self.k_head_bytes;
+                    let k_enc = &page.k[k_off..k_off + self.k_head_bytes];
+                    if gqa == 1 {
+                        scores[t] = dot_encoded(k_prec, k_enc, &q_group[..hd]) * inv_sqrt_d;
+                    } else {
+                        decode_slice(k_prec, k_enc, v_dec);
+                        let mut g = 0usize;
+                        while g + 4 <= gqa {
+                            let d4 = dot4_f32(
+                                v_dec,
+                                &q_group[g * hd..(g + 1) * hd],
+                                &q_group[(g + 1) * hd..(g + 2) * hd],
+                                &q_group[(g + 2) * hd..(g + 3) * hd],
+                                &q_group[(g + 3) * hd..(g + 4) * hd],
+                            );
+                            scores[g * pt + t] = d4[0] * inv_sqrt_d;
+                            scores[(g + 1) * pt + t] = d4[1] * inv_sqrt_d;
+                            scores[(g + 2) * pt + t] = d4[2] * inv_sqrt_d;
+                            scores[(g + 3) * pt + t] = d4[3] * inv_sqrt_d;
+                            g += 4;
+                        }
+                        while g < gqa {
+                            scores[g * pt + t] =
+                                dot_f32(v_dec, &q_group[g * hd..(g + 1) * hd]) * inv_sqrt_d;
+                            g += 1;
+                        }
                     }
                 }
             }
@@ -512,33 +587,177 @@ impl PagedKvCache {
             }
 
             // Phase 3: Decode each V vector ONCE and accumulate into all `gqa` query heads in 4-way fused SIMD.
-            for t in 0..count {
-                let v_off = v_head_base + t * self.v_head_bytes;
-                decode_slice(v_prec, &page.v[v_off..v_off + self.v_head_bytes], v_dec);
-                let mut g = 0usize;
-                while g + 4 <= gqa {
-                    let w0 = scores[g * pt + t];
-                    let w1 = scores[(g + 1) * pt + t];
-                    let w2 = scores[(g + 2) * pt + t];
-                    let w3 = scores[(g + 3) * pt + t];
-                    if w0 != 0.0 || w1 != 0.0 || w2 != 0.0 || w3 != 0.0 {
-                        let base = g * hd;
-                        let (a0, rest) = acc[base..base + 4 * hd].split_at_mut(hd);
-                        let (a1, rest) = rest.split_at_mut(hd);
-                        let (a2, a3) = rest.split_at_mut(hd);
-                        axpy4_f32(w0, w1, w2, w3, v_dec, a0, a1, a2, a3);
+            #[cfg(target_feature = "avx512f")]
+            let fp16_v_fast = v_prec == Precision::Fp16 && hd % 16 == 0;
+            #[cfg(not(target_feature = "avx512f"))]
+            let fp16_v_fast = false;
+            if fp16_v_fast {
+                #[cfg(target_feature = "avx512f")]
+                for t in 0..count {
+                    let v_off = v_head_base + t * self.v_head_bytes;
+                    let v_raw = &page.v[v_off..v_off + self.v_head_bytes];
+                    let mut g = 0usize;
+                    while g + 4 <= gqa {
+                        let w0 = scores[g * pt + t];
+                        let w1 = scores[(g + 1) * pt + t];
+                        let w2 = scores[(g + 2) * pt + t];
+                        let w3 = scores[(g + 3) * pt + t];
+                        if w0 != 0.0 || w1 != 0.0 || w2 != 0.0 || w3 != 0.0 {
+                            let base = g * hd;
+                            let (a0, rest) = acc[base..base + 4 * hd].split_at_mut(hd);
+                            let (a1, rest) = rest.split_at_mut(hd);
+                            let (a2, a3) = rest.split_at_mut(hd);
+                            unsafe { fp16_axpy4_avx512(w0, w1, w2, w3, v_raw, a0, a1, a2, a3) };
+                        }
+                        g += 4;
                     }
-                    g += 4;
+                    while g < gqa {
+                        let w = scores[g * pt + t];
+                        if w != 0.0 {
+                            let acc_g = &mut acc[g * hd..(g + 1) * hd];
+                            unsafe { fp16_axpy1_avx512(w, v_raw, acc_g) };
+                        }
+                        g += 1;
+                    }
                 }
-                while g < gqa {
-                    let w = scores[g * pt + t];
-                    if w != 0.0 {
-                        let acc_g = &mut acc[g * hd..(g + 1) * hd];
-                        axpy_f32(w, v_dec, acc_g);
+            } else {
+                for t in 0..count {
+                    let v_off = v_head_base + t * self.v_head_bytes;
+                    decode_slice(v_prec, &page.v[v_off..v_off + self.v_head_bytes], v_dec);
+                    let mut g = 0usize;
+                    while g + 4 <= gqa {
+                        let w0 = scores[g * pt + t];
+                        let w1 = scores[(g + 1) * pt + t];
+                        let w2 = scores[(g + 2) * pt + t];
+                        let w3 = scores[(g + 3) * pt + t];
+                        if w0 != 0.0 || w1 != 0.0 || w2 != 0.0 || w3 != 0.0 {
+                            let base = g * hd;
+                            let (a0, rest) = acc[base..base + 4 * hd].split_at_mut(hd);
+                            let (a1, rest) = rest.split_at_mut(hd);
+                            let (a2, a3) = rest.split_at_mut(hd);
+                            axpy4_f32(w0, w1, w2, w3, v_dec, a0, a1, a2, a3);
+                        }
+                        g += 4;
                     }
-                    g += 1;
+                    while g < gqa {
+                        let w = scores[g * pt + t];
+                        if w != 0.0 {
+                            let acc_g = &mut acc[g * hd..(g + 1) * hd];
+                            axpy_f32(w, v_dec, acc_g);
+                        }
+                        g += 1;
+                    }
                 }
             }
+        }
+    }
+}
+
+#[cfg(target_feature = "avx512f")]
+#[inline]
+unsafe fn fp16_dot4_avx512(
+    k_fp16: &[u8],
+    q0: &[f32],
+    q1: &[f32],
+    q2: &[f32],
+    q3: &[f32],
+) -> [f32; 4] {
+    use core::arch::x86_64::*;
+    unsafe {
+        let mut s0 = _mm512_setzero_ps();
+        let mut s1 = _mm512_setzero_ps();
+        let mut s2 = _mm512_setzero_ps();
+        let mut s3 = _mm512_setzero_ps();
+        let hd = q0.len();
+        let kp = k_fp16.as_ptr();
+        let mut i = 0usize;
+        while i < hd {
+            let vk = _mm512_cvtph_ps(_mm256_loadu_si256(kp.add(i * 2).cast()));
+            s0 = _mm512_fmadd_ps(vk, _mm512_loadu_ps(q0.as_ptr().add(i)), s0);
+            s1 = _mm512_fmadd_ps(vk, _mm512_loadu_ps(q1.as_ptr().add(i)), s1);
+            s2 = _mm512_fmadd_ps(vk, _mm512_loadu_ps(q2.as_ptr().add(i)), s2);
+            s3 = _mm512_fmadd_ps(vk, _mm512_loadu_ps(q3.as_ptr().add(i)), s3);
+            i += 16;
+        }
+        [
+            _mm512_reduce_add_ps(s0),
+            _mm512_reduce_add_ps(s1),
+            _mm512_reduce_add_ps(s2),
+            _mm512_reduce_add_ps(s3),
+        ]
+    }
+}
+
+#[cfg(target_feature = "avx512f")]
+#[inline]
+unsafe fn fp16_dot1_avx512(k_fp16: &[u8], q0: &[f32]) -> f32 {
+    use core::arch::x86_64::*;
+    unsafe {
+        let mut s0 = _mm512_setzero_ps();
+        let hd = q0.len();
+        let kp = k_fp16.as_ptr();
+        let mut i = 0usize;
+        while i < hd {
+            let vk = _mm512_cvtph_ps(_mm256_loadu_si256(kp.add(i * 2).cast()));
+            s0 = _mm512_fmadd_ps(vk, _mm512_loadu_ps(q0.as_ptr().add(i)), s0);
+            i += 16;
+        }
+        _mm512_reduce_add_ps(s0)
+    }
+}
+
+#[cfg(target_feature = "avx512f")]
+#[inline]
+#[allow(clippy::too_many_arguments)]
+unsafe fn fp16_axpy4_avx512(
+    w0: f32,
+    w1: f32,
+    w2: f32,
+    w3: f32,
+    v_fp16: &[u8],
+    a0: &mut [f32],
+    a1: &mut [f32],
+    a2: &mut [f32],
+    a3: &mut [f32],
+) {
+    use core::arch::x86_64::*;
+    unsafe {
+        let vw0 = _mm512_set1_ps(w0);
+        let vw1 = _mm512_set1_ps(w1);
+        let vw2 = _mm512_set1_ps(w2);
+        let vw3 = _mm512_set1_ps(w3);
+        let hd = a0.len();
+        let vp = v_fp16.as_ptr();
+        let mut i = 0usize;
+        while i < hd {
+            let vv = _mm512_cvtph_ps(_mm256_loadu_si256(vp.add(i * 2).cast()));
+            let p0 = a0.as_mut_ptr().add(i);
+            let p1 = a1.as_mut_ptr().add(i);
+            let p2 = a2.as_mut_ptr().add(i);
+            let p3 = a3.as_mut_ptr().add(i);
+            _mm512_storeu_ps(p0, _mm512_fmadd_ps(vw0, vv, _mm512_loadu_ps(p0)));
+            _mm512_storeu_ps(p1, _mm512_fmadd_ps(vw1, vv, _mm512_loadu_ps(p1)));
+            _mm512_storeu_ps(p2, _mm512_fmadd_ps(vw2, vv, _mm512_loadu_ps(p2)));
+            _mm512_storeu_ps(p3, _mm512_fmadd_ps(vw3, vv, _mm512_loadu_ps(p3)));
+            i += 16;
+        }
+    }
+}
+
+#[cfg(target_feature = "avx512f")]
+#[inline]
+unsafe fn fp16_axpy1_avx512(w: f32, v_fp16: &[u8], a: &mut [f32]) {
+    use core::arch::x86_64::*;
+    unsafe {
+        let vw = _mm512_set1_ps(w);
+        let hd = a.len();
+        let vp = v_fp16.as_ptr();
+        let mut i = 0usize;
+        while i < hd {
+            let vv = _mm512_cvtph_ps(_mm256_loadu_si256(vp.add(i * 2).cast()));
+            let p = a.as_mut_ptr().add(i);
+            _mm512_storeu_ps(p, _mm512_fmadd_ps(vw, vv, _mm512_loadu_ps(p)));
+            i += 16;
         }
     }
 }
