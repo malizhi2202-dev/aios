@@ -1,0 +1,43 @@
+diff --git a/aios-inference/src/host/resident.rs b/aios-inference/src/host/resident.rs
+index a9cc7d2..c236bae 100644
+--- a/aios-inference/src/host/resident.rs
++++ b/aios-inference/src/host/resident.rs
+@@ -577,6 +577,7 @@ enum Inputs<'a> {
+     Tokens(&'a [u32]),
+ }
+ pub struct Resident {
++    upload: std::cell::RefCell<Box<[u32]>>,
+     #[cfg(test)]
+     head_source: std::cell::Cell<(u64, u64, usize)>,
+     tensor: Option<Tensor>,
+@@ -640,6 +641,9 @@ impl Resident {
+             Ok(f)
+         };
+         let mut r = Self {
++            upload: std::cell::RefCell::new(
++                vec![0; 258 * 192 + crate::MAX_TENSOR_CONCURRENT].into_boxed_slice(),
++            ),
+             #[cfg(test)]
+             head_source: Default::default(),
+             tensor: None,
+@@ -865,8 +869,11 @@ impl Resident {
+         assert!(heads.len() <= crate::MAX_TENSOR_CONCURRENT);
+         // A single upload carries the page maps, rotary coefficients and
+         // selection indices, followed by optional token IDs.
+-        let mut message = [0u32; 258 * 192 + crate::MAX_TENSOR_CONCURRENT];
++        let mut message = self.upload.borrow_mut();
+         let (meta, rest) = message.split_at_mut(b * 129);
++        // Unused page slots must stay zero across widths. Rotations, heads
++        // and optional tokens overwrite every other word of the upload.
++        meta.fill(0);
+         let (rot, indices) = rest.split_at_mut(b * 128);
+         for (j, &i) in heads.iter().enumerate() {
+             assert!(i < b && (j == 0 || i > heads[j - 1]));
+@@ -934,6 +941,7 @@ impl Resident {
+             message.as_ptr().cast(),
+             (b * 257 + heads.len() + token_count) * 4
+         ));
++        drop(message);
+         if token_count != 0 {
+             // heads.len() may change when replaying a graph of the same width.
+             let ids = selection + (heads.len() * 4) as u64;

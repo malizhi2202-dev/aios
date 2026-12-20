@@ -48,6 +48,7 @@ node tools/experiments.cjs --check
 | --- | --- | --- | --- | --- | --- |
 | [0055-06](inference-sets/records/0055-gguf-fresh/README.md) | Qwen3 CPU | 新题 06 | 诊断 | 0.6B 首次单路 176.04 t/s，512/512 一致 | 同进程 |
 | [0055-4](inference-sets/records/0055-gguf-fresh/README.md) | Qwen3 CPU | 新题 4 | 诊断 | 4B + 0.6B 草稿首次单路 19.44 t/s，512/512 一致 | 同进程 |
+| [0058-UPLOAD](inference-sets/records/0058-gpu-upload/README.md) | GPU Tensor 4B | 复用元数据缓冲 | 回退 | 24 轮逐 token 一致，混合 +0.11%，2 路 −0.20% | dc99050，先测 GPU 阶段占比 |
 | [0057-RECHECK](inference-sets/records/0057-auto-pressure/README.md) | 35B CPU | 后续反向对照 | 诊断 | 同题一致，自动按需全程 −2.36%，未证实提速 | 对比 auto2/off3 与 off4/auto5 |
 | [0057-AB](inference-sets/records/0057-auto-pressure/README.md) | Windows CPU | AB | 诊断 | 三模型输出一致，4B、0.6B 单路全程 −0.27%、−0.57%，35B 自动按需 | AUTO-RESIDENT |
 | [0057-PRESSURE](inference-sets/records/0057-auto-pressure/README.md) | Windows CPU | PRESSURE | 诊断 | 0.6B 真实占用波动两次，32 MiB 断点续读，1024 个 token 一致 | AUTO-RESIDENT |

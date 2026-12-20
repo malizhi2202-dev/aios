@@ -559,3 +559,4 @@
 | AIOS-CPU-0056 | DONE（V3 原程序复跑） | dev 354721f 工作区，[命令、散列与两组日志](docs/benchmark/inference-sets/records/0056-v3-replay/README.md)。8 线程、64 token，4B 配 0.6B 草稿与 8 路批量，原题 23.51/85.14，新题 23.44/84.27，逐 token 自检通过，8 路未追平上午 87.47。未测常驻同预算，下一步同题同预算核对。 |
 | CPU-AUTO-RESIDENT | PASS（宿主功能） | dev e0a45e8 工作区，[命令、哈希及日志](docs/benchmark/records/auto-resident/README.md)。97 通过，30 忽略。三模型常驻两问通过。下一步高可用内存下复核 35B 自动预读，未验收吞吐与来宾。 |
 | CPU-0057-PRESSURE | PARTIAL（功能通过，无稳定提速） | dev e0a45e8 工作区，见 [0057 脚本、日志与程序散列](docs/benchmark/inference-sets/records/0057-auto-pressure/README.md)。0.6B 两次 1.5 GiB 负载下预读暂停和续读通过。小模型四档、35B Q4 单路输出一致，35B 自动均按需。未测来宾，下一步在空闲内存充足时复核 35B 预读。 |
+| GPU-TENSOR-0058 | DONE（候选回退） | dev dc99050，RTX 5070 Laptop 4B。[命令、散列、补丁和日志](docs/benchmark/inference-sets/records/0058-gpu-upload/README.md)。24 轮输出一致，复用上传缓冲混合 +0.11%，两路 −0.20%，不合入。未测高并发和来宾。下一步测设备各阶段耗时。 |
