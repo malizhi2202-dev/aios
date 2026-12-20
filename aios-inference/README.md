@@ -681,12 +681,18 @@ foreach ($w in 2,4,8,1) {
 
 | 想验证的项目 | 设置和读数 |
 |---|---|
-| 预读是否生效 | `AIOS_Q4_MMAP=1` 映射专家，`AIOS_Q4_PRELOAD=q4` 预读核心和 MTP。用 `Remove-Item Env:AIOS_Q4_PRELOAD -ErrorAction SilentlyContinue` 关闭预读。查看 `resident_pid`、`valid_pages / pages`。mmap 下 `misses=0` 无法证明物理内存全命中 |
+| 预读是否生效 | `AIOS_Q4_MMAP=1` 映射专家，`AIOS_Q4_PRELOAD=q4` 预读核心和 MTP。用 `AIOS_Q4_PRELOAD=off` 关闭预读。查看 `resident_pid`、`valid_pages / pages`。mmap 下 `misses=0` 无法证明物理内存全命中 |
 | 分块与逐位置 | `AIOS_QWEN4_PREFILL=chunked` 为默认，`0045` 仅切回旧预填充逻辑。复测 [0050](../docs/benchmark/inference-sets/records/0050-accept/run.ps1) 时关闭预读、设 `AIOS_Q4_PASSES=1`，换用 `0050-accept50.tsv`，长回答另用 `records/0050-accept/long.tsv`。历史程序需单独获取 |
 | 固定模板复用 | `AIOS_CPU_HEADER=1` 复用 16 个固定模板 token。[0046](../docs/benchmark/inference-sets/records/0046-cache/README.md) 的首字改善与权重预读分开测量 |
 | 计算吞吐 | 0053 丢弃前 32 个请求。剩余两轮汇总所有波次，解码用 `sum(decoded) / sum(last - first)`，全程用 `sum(output) / sum(last)`。每轮 32 条请求先取首字 P50，再平均两轮。参见[统计代码](../docs/benchmark/inference-sets/records/0053-resident/check.cjs) |
 
-下面是持续交互入口，分别使用各自的构建目录。切换实验时新开 PowerShell，避免旧环境变量或 `AIOS_QWEN4_EXE` 指向其他构建。
+## Windows CPU 常驻与自动预读
+
+两个交互脚本默认使用 output/resident-auto 下的新构建。切换版本时检查 AIOS_GUIDE_EXE 和 AIOS_QWEN4_EXE。每次启动加载一个目标模型及配置指定的草稿，保持进程直到退出或标准输入关闭。模型路径由调用方指定。预读只影响映射文件，不能限制模型重排、KV 或其他进程的内存占用。
+
+- 默认 auto 根据加载后尚需预读的映射字节数判定。GGUF 合计目标与草稿。35B 的联合 Stripe16 Q4 mmap 路径包含专家、MTP 和词嵌入，巨型 N-gram 表始终按需。Q8、混合残差和关闭 mmap 的路径跳过自动预读。
+- Windows 可用物理内存至少覆盖剩余映射、4 GiB 余量和 512 MiB 启动缓冲时开始。AIOS_CPU_RESERVE_MIB 可提高余量。最多每读 64 MiB 重新检查，余量不足或探测失败即暂停。恢复需要再次满足启动缓冲，每次请求或批次前最多续读 4 MiB。该开销在引擎内部的请求计时之外。读完一遍即停止，不锁页、不反复重读、不自动退出进程。
+- 日志 preload_policy=warm 表示开始或恢复，demand 表示按需，preload_complete 表示完成一次遍历。参数为保守初值，见[功能验证](../docs/benchmark/records/auto-resident/README.md)。
 
 ## 35B 全 Q4 单进程交互
 
@@ -694,13 +700,13 @@ foreach ($w in 2,4,8,1) {
 
 ```powershell
 $env:RUSTFLAGS='-C target-cpu=native'
-cargo build --offline --locked --release --features host --manifest-path aios-inference/Cargo.toml --example qwen4 --target-dir output/resident52
-node tools/qwen4-resident.cjs 128 q4
+cargo build --offline --locked --release --features host --manifest-path aios-inference/Cargo.toml --example qwen4 --target-dir output/resident-auto
+node tools/qwen4-resident.cjs 128
 ```
 
-同一进程逐行读取独立问题，输入 /exit 或关闭标准输入后退出。第二个参数 q4 预读主模型、专家和 MTP 的推理权重，保留原始 BF16 N-gram 表按需查行。预读不锁页。首个参数是每题生成上限，提示加输出至多 2048 token。该入口固定单路 8 线程、联合解码、分块预填充，关闭公共模板。保留模型和线程池，每题新建上下文。
+同一进程逐行读取独立问题，输入 /exit 或关闭标准输入后退出。第二个参数优先于 AIOS_Q4_PRELOAD，可选 auto（默认）、off、q4 或 full。q4 强制预读主模型、专家和 MTP 的推理权重，保留原始 BF16 N-gram 表按需查行。预读不锁页。首个参数是每题生成上限，提示加输出至多 2048 token。该入口固定单路 8 线程、联合解码、分块预填充，关闭公共模板。保留模型和线程池，每题新建上下文。
 
-仅在内存充足的主机考虑 full 模式，另映射并预读所有 N-gram 表。当前权重至少需要 57 GiB，另需系统和运行内存。本机 32 GB 不足，full 会报错退出。只验证了容量不足分支。AIOS_Q4_SAMPLE_WAVES 默认为 32，按波次记录进程 ID 与 Windows 工作集中的权重页数，0 仅在预读后采样。采样是瞬时观察，不能保证后续常驻。常规批测可在 waves 模式设置 AIOS_Q4_PASSES，将同一批输入按次序送往同一进程，只有输入耗尽后才关闭。
+仅在内存充足的主机考虑 full 模式，另映射并预读所有 N-gram 表。当前权重至少需要 57 GiB，另需系统和运行内存。本机 32 GB 不足，full 会报错退出。只验证了容量不足分支。自动模式默认关闭页采样。手动 q4/full 模式下 AIOS_Q4_SAMPLE_WAVES 默认为 32，按波次记录进程 ID 与 Windows 工作集中的权重页数，0 仅在预读后采样。采样是瞬时观察，不能保证后续常驻。常规批测可在 waves 模式设置 AIOS_Q4_PASSES，将同一批输入按次序送往同一进程，只有输入耗尽后才关闭。
 
 [0052 预读与同进程对照](../docs/benchmark/inference-sets/records/0052-resident/README.md)
 
@@ -710,7 +716,7 @@ node tools/qwen4-resident.cjs 128 q4
 
 ```powershell
 $env:RUSTFLAGS='-C target-cpu=native'
-cargo build --manifest-path aios-inference/Cargo.toml --offline --locked --release --features host --example guide --target-dir output/resident54
+cargo build --manifest-path aios-inference/Cargo.toml --offline --locked --release --features host --example guide --target-dir output/resident-auto
 node tools/qwen3-resident.cjs 4B 128
 node tools/qwen3-resident.cjs 0.6B 128
 ```
@@ -719,6 +725,6 @@ node tools/qwen3-resident.cjs 0.6B 128
 
 - 4B 使用 GenericModel 与 0.6B 验证草稿，最大草稿 3。0.6B 独立运行使用单模型推测。CPU 均为 8 线程，FP16 KV，matrix 选核。没有改变 0025-A 的专有路径。
 - 底层 guide resident MODEL MAX_NEW THREADS [DRAFT] 从标准输入逐行读取已套 Qwen3 模板的 token ID，空白分隔。批量行用 | 分隔 2–8 个请求，批量走 generate_batch_concurrent，不做小模型草稿。空行检查驻留。只传入受信的本地 Qwen3 GGUF 和匹配词表。
-- 默认预读剩余的 GGUF 映射权重，AIOS_GGUF_PRELOAD=0 仅关闭预读。Windows 工作集计数使用重排后的有效矩阵、词嵌入、归一化参数等实际使用的页，不重复计入重排前的文件页。不会锁页。无模型的全局后台服务。
+- AIOS_GGUF_PRELOAD 默认 auto，1 强制预读，0 或 off 关闭预读。Windows 工作集计数使用重排后的有效矩阵、词嵌入、归一化参数等实际使用的页，不重复计入重排前的文件页。不会锁页。无模型的全局后台服务。
 
 [0054 并发与预读](../docs/benchmark/inference-sets/records/0054-gguf-resident/README.md) · [0055 独立新题](../docs/benchmark/inference-sets/records/0055-gguf-fresh/README.md)

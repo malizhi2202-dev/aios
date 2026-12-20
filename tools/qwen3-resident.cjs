@@ -8,13 +8,13 @@ process.chdir(path.resolve(__dirname,'..'));
 const [size, limit='128'] = process.argv.slice(2);
 if (!['0.6B','4B'].includes(size) || !/^\d+$/.test(limit) || +limit<1 || +limit>2000)
   throw Error('Usage: node tools/qwen3-resident.cjs 0.6B|4B [1..2000]');
-const exe = 'output/resident54/release/examples/guide.exe';
+const exe = process.env.AIOS_GUIDE_EXE || 'output/resident-auto/release/examples/guide.exe';
 if (!fs.existsSync(exe)) throw Error('Build guide first. See aios-inference/README.md');
 const {prompt,decode} = tokenizer();
 const args = ['resident',models[size==='4B'?0:1],limit,'8'];
 if (size==='4B') args.push(models[1]);
 const child = spawn(exe,args,{stdio:['pipe','pipe','inherit'],
-  env:{...process.env,AIOS_CPU_TILE_MODE:'matrix',AIOS_GGUF_PRELOAD:'1'}});
+  env:{...process.env,AIOS_CPU_TILE_MODE:'matrix'}});
 const input=createInterface({input:process.stdin,crlfDelay:Infinity});
 input.on('line',line=>{
   if(input.closed)return;

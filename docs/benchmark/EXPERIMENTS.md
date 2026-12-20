@@ -48,6 +48,10 @@ node tools/experiments.cjs --check
 | --- | --- | --- | --- | --- | --- |
 | [0055-06](inference-sets/records/0055-gguf-fresh/README.md) | Qwen3 CPU | 新题 06 | 诊断 | 0.6B 首次单路 176.04 t/s，512/512 一致 | 同进程 |
 | [0055-4](inference-sets/records/0055-gguf-fresh/README.md) | Qwen3 CPU | 新题 4 | 诊断 | 4B + 0.6B 草稿首次单路 19.44 t/s，512/512 一致 | 同进程 |
+| [0057-RECHECK](inference-sets/records/0057-auto-pressure/README.md) | 35B CPU | 后续反向对照 | 诊断 | 同题一致，自动按需全程 −2.36%，未证实提速 | 对比 auto2/off3 与 off4/auto5 |
+| [0057-AB](inference-sets/records/0057-auto-pressure/README.md) | Windows CPU | AB | 诊断 | 三模型输出一致，4B、0.6B 单路全程 −0.27%、−0.57%，35B 自动按需 | AUTO-RESIDENT |
+| [0057-PRESSURE](inference-sets/records/0057-auto-pressure/README.md) | Windows CPU | PRESSURE | 诊断 | 0.6B 真实占用波动两次，32 MiB 断点续读，1024 个 token 一致 | AUTO-RESIDENT |
+| [AUTO-RESIDENT](records/auto-resident/README.md) | Windows CPU | GGUF 与 Q4 自动预读 | 已采用 | 4B 与 0.6B 预读，35B 按需，三档短答文本一致 | 仅宿主常驻，未评速度 |
 | [0056-original](inference-sets/records/0056-v3-replay/README.md) | 4B Q4_K_M CPU | V3 original | 诊断 | 原题草稿 23.51、8 路 85.14，内置校验通过 | 8 线程 64 token |
 | [0056-fresh](inference-sets/records/0056-v3-replay/README.md) | 4B Q4_K_M CPU | V3 fresh | 诊断 | 新题草稿 23.44、8 路 84.27，内置校验通过 | 8 线程 64 token |
 | [0054-06-preload](inference-sets/records/0054-gguf-resident/README.md) | Qwen3 CPU | 06-preload | 诊断 | 重复题 1/2/4/8 路 256.90/99.32/161.16/273.61 t/s，逐 token 一致 | 宿主 |

@@ -18,6 +18,7 @@ mod gpu;
 pub mod kvcache;
 mod mapping;
 mod working_set;
+pub use working_set::AutoPreload;
 pub mod onnx;
 mod prefetch;
 pub mod safetensors;

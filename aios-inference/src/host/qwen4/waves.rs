@@ -101,12 +101,35 @@ pub(super) fn run(
         crate::host::q8::vnni_mode(),
         std::env::var("AIOS_CPU_WAVE_DEPTH").unwrap_or_else(|_| "auto".into())
     );
-    let sample = if let Ok(mode) = std::env::var("AIOS_Q4_PRELOAD") {
-        assert!(joint && super::q8::q4_stripe16_enabled() && residual.is_none(),
-            "weight preload requires joint Stripe16 Q4");
-        decoder.w.preload(&mode);
-        std::env::var("AIOS_Q4_SAMPLE_WAVES").map_or(32, |s| s.parse::<usize>().expect("sampling interval"))
-    } else { 0 };
+    let mode = std::env::var("AIOS_Q4_PRELOAD").unwrap_or_else(|_| "auto".into());
+    let supported = joint
+        && super::q8::q4_stripe16_enabled()
+        && residual.is_none()
+        && decoder.w.mapped_experts();
+    let mut policy = crate::host::AutoPreload::default();
+    let auto = mode == "auto" && supported;
+    let sample = match mode.as_str() {
+        "auto" if auto => {
+            decoder.w.warm_core(&mut policy);
+            std::env::var("AIOS_Q4_SAMPLE_WAVES")
+                .map_or(0, |s| s.parse().expect("sampling interval"))
+        }
+        "auto" | "off" | "0" => 0,
+        "full" | "q4" => {
+            assert!(
+                supported,
+                "manual preload requires joint Stripe16 Q4 with mmap and no residual"
+            );
+            decoder.w.preload(&mode);
+            std::env::var("AIOS_Q4_SAMPLE_WAVES")
+                .map_or(32, |s| s.parse().expect("sampling interval"))
+        }
+        _ => panic!("AIOS_Q4_PRELOAD expects auto, off, 0, q4 or full"),
+    };
+    println!(
+        "preload_ready pid={} requested={mode} supported={supported}",
+        std::process::id()
+    );
     let mut lines = std::io::stdin().lines();
     for wave in 0.. {
         let mut lanes: Vec<_> = lines
@@ -141,6 +164,9 @@ pub(super) fn run(
             .collect();
         if lanes.is_empty() {
             break;
+        }
+        if auto && !policy.complete() {
+            decoder.w.warm_core(&mut policy);
         }
         let start = Instant::now();
         let mut stats = Stats {

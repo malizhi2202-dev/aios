@@ -2,21 +2,6 @@
 use super::{MmapView, Path, Weights};
 use std::{mem::size_of_val, time::Instant};
 
-#[repr(C)]
-#[derive(Default)]
-struct Memory {
-    size: u32,
-    load: u32,
-    total: u64,
-    available: u64,
-    other: [u64; 5],
-}
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn GlobalMemoryStatusEx(status: *mut Memory) -> i32;
-}
-
 const PAGE: usize = 4096;
 
 impl Weights {
@@ -49,14 +34,32 @@ impl Weights {
         }
     }
 
+    pub(crate) fn mapped_experts(&self) -> bool {
+        !self.experts.is_empty() && self.experts.iter().all(|layer| layer[0].mmap.is_some())
+    }
+
+    pub(crate) fn warm_core(&mut self, policy: &mut crate::host::AutoPreload) {
+        if self.hot_embed.is_none() {
+            self.hot_embed = Some(MmapView::map_file(
+                self.embed.try_clone().unwrap(),
+                Path::new("embed_tokens"),
+            ));
+        }
+        let mut spans = Vec::new();
+        for layer in &self.experts {
+            for map in layer[0].mmap.as_ref().unwrap() {
+                spans.push(map.as_slice());
+            }
+        }
+        spans.push(self.hot_embed.as_ref().unwrap().as_slice());
+        policy.advance(&spans);
+    }
+
     pub(crate) fn preload(&mut self, mode: &str) {
         assert!(matches!(mode, "q4" | "full"), "AIOS_Q4_PRELOAD=q4 or full");
         let start = Instant::now();
-        let mut mem = Memory {
-            size: size_of::<Memory>() as u32,
-            ..Default::default()
-        };
-        assert_ne!(unsafe { GlobalMemoryStatusEx(&mut mem) }, 0);
+        let mem = crate::host::working_set::memory_status()
+            .expect("manual preload requires memory status");
         self.hot_embed = Some(MmapView::map_file(
             self.embed.try_clone().unwrap(),
             Path::new("embed_tokens"),

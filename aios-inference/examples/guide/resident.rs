@@ -10,10 +10,9 @@ fn report(model: &GenericModel, role: &str, preload: bool) -> Result<(), String>
     Ok(())
 }
 
-fn open(path: &str, threads: usize, preload: bool, role: &str) -> Result<GenericModel, String> {
+fn open(path: &str, threads: usize, role: &str) -> Result<GenericModel, String> {
     let mut m = GenericModel::open(Path::new(path), KvStorage::Fp16, None, threads)?;
     let packed = m.repack_fast();
-    report(&m, role, preload)?;
     m.cache_prefix(&[151644, 872, 198])?;
     println!("loaded role={role} packed={packed} threads={threads} prefix=3");
     Ok(m)
@@ -31,17 +30,28 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if !(1..=2000).contains(&limit) || !(1..=64).contains(&threads) || rest.len() > 1 {
         return Err("invalid resident parameters".into());
     }
-    let preload = std::env::var("AIOS_GGUF_PRELOAD").as_deref() != Ok("0");
-    let mut model = open(path, threads, preload, "target")?;
+    let mut model = open(path, threads, "target")?;
     let mut draft = rest
         .first()
-        .map(|p| open(p, threads, preload, "draft"))
+        .map(|p| open(p, threads, "draft"))
         .transpose()?;
     if draft
         .as_ref()
         .is_some_and(|d| d.config.vocab_size != model.config.vocab_size)
     {
         return Err("incompatible draft vocabulary".into());
+    }
+    let mut policy = crate::host::AutoPreload::default();
+    let mode = std::env::var("AIOS_GGUF_PRELOAD").unwrap_or_else(|_| "auto".into());
+    let preload = match mode.as_str() {
+        "auto" => model.warm_gguf(draft.as_ref(), &mut policy)?,
+        "0" | "off" => false,
+        "1" | "on" => true,
+        _ => return Err("AIOS_GGUF_PRELOAD expects auto, 0/off or 1/on".into()),
+    };
+    report(&model, "target", mode != "auto" && preload)?;
+    if let Some(d) = &draft {
+        report(d, "draft", mode != "auto" && preload)?;
     }
     println!(
         "ready pid={} preload={preload} seconds={:.6}",
@@ -72,6 +82,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             })
         {
             return Err("invalid Qwen3 batch".into());
+        }
+        if mode == "auto" && !policy.complete() {
+            model.warm_gguf(draft.as_ref(), &mut policy)?;
         }
         let rows: Vec<_> = items.iter().map(Vec::as_slice).collect();
         let start = Instant::now();

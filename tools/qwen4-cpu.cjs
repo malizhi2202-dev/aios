@@ -97,9 +97,9 @@ createInterface({input:child.stdout}).on('line',line=>{
     return;
   }
   if(stay){
-    if(line.startsWith('resident_pid=')){
+    if(line.startsWith('resident_pid=') || line.startsWith('preload_ready ')){
       console.error(line);
-      if(line.includes('after_waves=0 '))console.error('模型已加载。每行一个独立问题，输入 /exit 退出。');
+      if(line.startsWith('preload_ready '))console.error('模型已加载。每行一个独立问题，输入 /exit 退出。');
     }else if(/^(preload[=_]|done=)/.test(line)){
       console.error(line.split(' tokens=')[0]);
     }

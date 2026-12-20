@@ -3,15 +3,16 @@
 use super::{EmbeddingTable, FfnWeights, GenericModel, Transposed, WeightMatrix};
 
 #[derive(Default)]
-struct Ranges(Vec<(usize, usize)>);
+struct Ranges<'a>(Vec<(usize, usize)>, Vec<&'a [u8]>);
 
-impl Ranges {
+impl<'a> Ranges<'a> {
     fn add<T>(&mut self, data: &[T]) {
         self.0
             .push((data.as_ptr() as usize, std::mem::size_of_val(data)));
     }
 
-    fn mapped(&mut self, data: &[u8], preload: bool) {
+    fn mapped(&mut self, data: &'a [u8], preload: bool) {
+        self.1.push(data);
         if preload {
             for page in data.chunks(4096) {
                 std::hint::black_box(page[0]);
@@ -21,7 +22,12 @@ impl Ranges {
         self.add(data);
     }
 
-    fn matrix(&mut self, matrix: &WeightMatrix, bytes: &[u8], preload: bool) -> Result<(), String> {
+    fn matrix(
+        &mut self,
+        matrix: &WeightMatrix,
+        bytes: &'a [u8],
+        preload: bool,
+    ) -> Result<(), String> {
         match matrix {
             WeightMatrix::Ggml {
                 offset,
@@ -47,6 +53,25 @@ impl GenericModel {
     /// Return (pages present in this process, total unique pages) on Windows.
     /// Load and repack first. Preloading reads the remaining mapped weights.
     pub fn gguf_weight_pages(&self, preload: bool) -> Result<(usize, usize), String> {
+        Ok(crate::host::working_set::sample(
+            &self.weight_ranges(preload)?.0,
+        ))
+    }
+
+    /// Budget only file-backed weights still in use after repacking.
+    pub fn warm_gguf(
+        &self,
+        draft: Option<&Self>,
+        policy: &mut crate::host::AutoPreload,
+    ) -> Result<bool, String> {
+        let mut mapped = self.weight_ranges(false)?.1;
+        if let Some(d) = draft {
+            mapped.extend(d.weight_ranges(false)?.1);
+        }
+        Ok(policy.advance(&mapped))
+    }
+
+    fn weight_ranges(&self, preload: bool) -> Result<Ranges<'_>, String> {
         let mut spans = Ranges::default();
         let bytes = self.backing.as_bytes();
         let EmbeddingTable::Ggml {
@@ -85,6 +110,6 @@ impl GenericModel {
                 spans.matrix(m, bytes, preload)?;
             }
         }
-        Ok(crate::host::working_set::sample(&spans.0))
+        Ok(spans)
     }
 }

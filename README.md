@@ -36,7 +36,7 @@ Windows 逐项串行实测，预热后取三轮中位数。CPU 两边回答有�
 
 ### 与社区自研 CPU 引擎对比
 
-以下列出开发者公开的 CPU 实测，重点覆盖个人或小团队从零实现的引擎。速度单位为输出 token/s。外部记录使用不同机器、题目、量化格式和计时方式，适合了解公开水平，不能视为统一条件下的严格排名。AIOS 数据链接到本页上方对应测试记录。
+以下列出开发者公开的 CPU 实测，重点覆盖个人或小团队从零实现的引擎。速度单位为输出 token/s。外部记录使用不同机器、题目、量化格式和计时方式，适合了解公开水平，不能视为统一条件下的严格排名。AIOS 的 0.6B 和 4B 为全程吞吐，35B 为解码吞吐，详见下方实测记录。
 
 #### Qwen3-0.6B
 
@@ -44,8 +44,8 @@ Windows 逐项串行实测，预热后取三轮中位数。CPU 两边回答有�
 |---|---|---:|---:|---|
 | AIOS 普通解码 | Ryzen 9 8945HX，Q4_K_M | 8 | 102.06 | 32 题 × 64 token |
 | AIOS HiddenBank | Ryzen 9 8945HX，Q4_K_M | 8 | **131.81** | 32 题 × 64 token |
-| llm.asm | AMD EPYC 7642，Q8_0 | 8 | 80.79 | 34-token 提示、64-token 输出，三轮均值 |
-| llm.asm | AMD EPYC 7642，Q8_0 | 40 | 126.80 | 项目报告峰值 |
+| llm.asm | AMD EPYC 7642，Q8_0 | 8 | 103.64 | 34-token 提示、64-token 输出，三轮均值 |
+| llm.asm | AMD EPYC 7642，Q8_0 | 40 | 125.86 | 三轮均值，峰值 126.81 |
 | frink | Ryzen 9 7945HX，Q8_0 | 16 核 | 63.60 | 与 llama.cpp 同机对照 |
 
 [llm.asm 汇编引擎和完整测试数据](https://github.com/alesha-pro/llm.asm/blob/main/01-qwen3-inference/README.md) · [frink 基准数据](https://github.com/antonellof/frink/blob/main/benchmarks/RESULTS.md)
@@ -69,7 +69,7 @@ Windows 逐项串行实测，预热后取三轮中位数。CPU 两边回答有�
 | AIOS 全 Q4 短题 | Ryzen 9 8945HX，Q4_0 | 8 | **26.79** | 32 题、每题 16–64 token |
 | AIOS 全 Q8 长输出 | Ryzen 9 8945HX，Q8_0 | 8 | 9.94 | 单路连续生成 256 token |
 | AIOS Q8 默认短题 | Ryzen 9 8945HX，Q8_0 | 8 | 10.78 | 32 题全新集，零手动调优开关 |
-| AIOS 全 Q8 单路加速实验 | Ryzen 9 8945HX，Q8_0 | 8 | **15.39** | 0041-VNNI；两轮合并最高记录，实验配置 |
+| [AIOS 全 Q8 并发实验](docs/benchmark/inference-sets/records/0041-cpu-q8-vnni/README.md) | Ryzen 9 8945HX，Q8_0 | 8 | **15.39** | 8 路总吞吐，两轮合并，单路 10.68 |
 | AIOS Q8 自动混合精度 | Ryzen 9 8945HX，Q8_0 主体 | 8 | **17.13** | 8 路解码总吞吐，自动启用残差补偿 |
 | ToRc 0.1.12 | Core i9-13900K，Q4_K_M | 16 | 20.50 | 热机结果，128-token 回复 |
 | ToRc 0.1.16 | Core i9-13900K，IQ3_XXS | 16 | 29.50 | 更低位量化，128-token 回复 |
@@ -77,7 +77,7 @@ Windows 逐项串行实测，预热后取三轮中位数。CPU 两边回答有�
 
 [ToRc 性能报告及其测试口径](https://github.com/Rendeverance/ToRc/blob/main/PERFORMANCE.md) · [RustingStrata 发布说明](https://github.com/RustingStudio/RustingStrata/releases/tag/v1.5.2)
 
-**目前能否称为最快**　Q4 和 Q8 分开看。Q4 的 AIOS 单路短题为 26.79 t/s，低于 ToRc 的 IQ3_XXS 29.50 t/s，不过量化格式不同。Q8 全量单路的优化实验 0041-VNNI 两轮合并最高为 15.39 t/s，优于默认短题单路 10.78 t/s；连续 256-token 长回答为 9.94 t/s。另有 8 路自动混合精度总吞吐 17.13 t/s。已查到的 ToRc 35B 对照是 Q4_K_M 或 IQ3_XXS，RustingStrata 对照是 IQ4_XS，不能直接证明 AIOS Q8 单路最快。目前更准确的表述是 AIOS 在这些公开 CPU 结果中处于有竞争力的水平，尚无同机、同量化、同题集复测来确认绝对最快。
+**目前能否称为最快**　Q4 和 Q8 分开看。Q4 的 AIOS 单路短题为 26.79 t/s，低于 ToRc 的 IQ3_XXS 29.50 t/s，不过量化格式不同。0041-VNNI 全 Q8 两轮合并单路 10.68 t/s，8 路合计 15.39 t/s。0042 默认短题单路 10.78 t/s，连续 256-token 长回答为 9.94 t/s。另有 8 路自动混合精度总吞吐 17.13 t/s。已查到的 ToRc 35B 对照是 Q4_K_M 或 IQ3_XXS，RustingStrata 对照是 IQ4_XS，不能直接证明 AIOS Q8 单路最快。目前更准确的表述是 AIOS 在这些公开 CPU 结果中处于有竞争力的水平，尚无同机、同量化、同题集复测来确认绝对最快。
 
 **复现提醒**　公开数据由各项目作者报告，未在 AIOS 的 8945HX 机器上统一复跑。35B 的 Q4、Q8 结果已分别列出。Q8 默认单路与 8 路自动混合精度采用不同模式，不能把 17.13 当作单路速度。llm.asm 的 0.6B 使用 Q8_0，AIOS 使用 Q4_K_M。ToRc 35B 的对照采用 Q4_K_M 或 IQ3_XXS，和 AIOS 的两种格式均不完全相同。评估绝对排名时应在同机固定模型文件、量化、提示、输出长度、线程数和常驻条件后复测。
 
