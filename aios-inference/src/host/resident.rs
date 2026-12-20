@@ -1220,7 +1220,7 @@ impl Resident {
     // CUDA copies each parameter according to its PTX size. Little-endian Windows x64.
 }
 impl Device {
-    fn launch(&self, f: Handle, n: usize, threads: u32, args: &mut [u64]) -> Result<(), String> {
+    pub(super) fn launch(&self, f: Handle, n: usize, threads: u32, args: &mut [u64]) -> Result<(), String> {
         let mut p = [std::ptr::null_mut(); 9];
         assert!(args.len() <= p.len());
         for (a, b) in p.iter_mut().zip(args) {

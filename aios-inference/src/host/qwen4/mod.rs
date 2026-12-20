@@ -171,6 +171,8 @@ pub fn run(args: Vec<String>) {
                 .map_or(240, |v| v.parse::<u64>().expect("latency ms"));
             let rolling = std::env::var("AIOS_CPU_ROLLING").as_deref() != Ok("0");
             let mut decoder = model::Decoder {
+                #[cfg(target_feature = "avx512vnni")]
+                gpu_head: None,
                 depth,
                 budget: crate::host::scheduler::DepthBudget::new(latency_ms),
                 rolling,
@@ -220,6 +222,22 @@ pub fn run(args: Vec<String>) {
                     retain_corrections,
                 )
             });
+            match std::env::var("AIOS_Q4_GPU_HEAD").as_deref() {
+                Err(_) | Ok("0" | "off") => {}
+                Ok(mode @ ("1" | "verify")) => {
+                    assert!(joint_waves && q8::q4_stripe16_enabled(),
+                        "GPU head requires joint Stripe16 Q4 waves and native AVX-512 VNNI");
+                    #[cfg(target_feature = "avx512vnni")]
+                    {
+                        decoder.gpu_head = Some(crate::host::gpu::qwen4_head::Head::new(
+                            &decoder.w.matrices["lm_head.weight"], mode == "verify"
+                        ).expect("CUDA head initialization"));
+                    }
+                    #[cfg(not(target_feature = "avx512vnni"))]
+                    let _ = mode;
+                }
+                _ => panic!("AIOS_Q4_GPU_HEAD expects 0, off, 1 or verify"),
+            }
             if waves {
                 let joint = joint_waves;
                 if joint {

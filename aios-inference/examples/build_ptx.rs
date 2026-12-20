@@ -26,7 +26,13 @@ fn main() {
         assert!(!p.is_null());
         unsafe{std::mem::transmute::<Ptr,unsafe extern "C" fn($($arg),*)->i32>(p)}
     }}}
-    let source = CString::new(std::fs::read("src/host/resident.cu").unwrap()).unwrap();
+    let head = std::env::args().nth(2).as_deref() == Some("--qwen4-head");
+    let (src, name) = if head {
+        ("src/host/qwen4_head.cu", c"qwen4_head.cu")
+    } else {
+        ("src/host/resident.cu", c"resident.cu")
+    };
+    let source = CString::new(std::fs::read(src).unwrap()).unwrap();
 
     let nil = std::ptr::null_mut();
 
@@ -50,17 +56,19 @@ fn main() {
         c"--gpu-architecture=compute_89".as_ptr(),
         c"-DAIOS_FP8_ONLY".as_ptr(),
     ];
-    for (dest, opt) in [
+    let normal = [
         ("src/host/resident.ptx", &base[..]),
         ("src/host/fp8.ptx", &e4m3[..]),
-    ] {
+    ];
+    let head_only = [("src/host/qwen4_head.ptx", &base[..])];
+    for &(dest, opt) in if head { &head_only[..] } else { &normal[..] } {
         let mut program = std::ptr::null_mut();
         unsafe {
             assert_eq!(
                 create(
                     &mut program,
                     source.as_ptr(),
-                    c"resident.cu".as_ptr(),
+                    name.as_ptr(),
                     0,
                     nil,
                     nil

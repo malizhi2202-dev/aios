@@ -710,6 +710,23 @@ node tools/qwen4-resident.cjs 128
 
 [0052 预读与同进程对照](../docs/benchmark/inference-sets/records/0052-resident/README.md)
 
+### 35B 全 Q4 可选 CUDA 输出层
+
+默认走纯 CPU。实验开关 `AIOS_Q4_GPU_HEAD=1` 在进程启动时把主模型的 Q4 词表输出层复制到 NVIDIA GPU，权重约 273 MiB，另需 CUDA 上下文和工作区。CPU 仍保留这份权重，负责注意力、专家、MTP 草稿、激活量化和最终选词。每个预测位置从 GPU 回传 248320 个 FP32 分数。实际收益见 [0059 同题对照](../docs/benchmark/inference-sets/records/0059-q4-head/README.md)。
+
+使用上节的原生构建和模型。需要 AVX-512 VNNI、Stripe16 Q4、联合解码、全量权重共享及支持随附 PTX 9.0 的 NVIDIA 驱动。以下命令用固定 8 线程，禁用预读，结束时输入 `/exit`。
+
+```powershell
+$env:AIOS_Q4_GPU_HEAD='1'
+try {
+    node tools/qwen4-resident.cjs 128 off
+} finally {
+    Remove-Item Env:AIOS_Q4_GPU_HEAD -ErrorAction SilentlyContinue
+}
+```
+
+启动时检查 `cuda_head_bytes=286064640`，退出时看 `cuda_head_calls` 和 `positions`。设为 `verify` 会在 CPU 重算主模型输出层，逐位核对全部词表分数，仅用于诊断。设为 `0`、`off` 或清除变量后重启可回到 CPU。显式启用时若设备初始化失败会报错。该开关用于 35B 的 `waves` 入口，包括上述常驻脚本，未覆盖 Q8 或小模型。
+
 ## Qwen3 4B 与 0.6B 常驻推理
 
 在仓库根目录构建一次。两条启动命令任选一条，打开新的终端可以独立运行另一模型。

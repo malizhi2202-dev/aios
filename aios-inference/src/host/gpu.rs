@@ -74,6 +74,9 @@ macro_rules! check {
 }
 #[path = "graphs.rs"]
 mod graphs;
+#[cfg(target_feature = "avx512vnni")]
+#[path = "qwen4_head.rs"]
+pub(super) mod qwen4_head;
 #[cfg(feature = "host")]
 #[path = "resident.rs"]
 mod resident;

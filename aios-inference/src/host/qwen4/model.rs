@@ -1040,6 +1040,8 @@ fn inject(x: &mut [f32], y: &[f32], g: &[f32]) {
 }
 
 pub struct Decoder {
+    #[cfg(target_feature = "avx512vnni")]
+    pub(super) gpu_head: Option<crate::host::gpu::qwen4_head::Head>,
     pub depth: usize,
     pub budget: crate::host::scheduler::DepthBudget,
     pub rolling: bool,
@@ -1353,6 +1355,20 @@ impl Decoder {
         let (h, _) = last.mix("hyper_connection_mixer", &x, false);
         let logits = if stats.wave_weights == WaveWeights::All {
             stats.head_reused += N - 1;
+            #[cfg(target_feature = "avx512vnni")]
+            if let Some(gpu) = &mut self.gpu_head {
+                let scores = gpu.project(&h).expect("CUDA Q4 verifier head");
+                if gpu.verify {
+                    let reference = last.batch("lm_head", &h);
+                    for (a, b) in scores.iter().flatten().zip(reference.iter().flatten()) {
+                        assert_eq!(a.to_bits(), b.to_bits(), "CUDA and CPU head mismatch");
+                    }
+                }
+                scores
+            } else {
+                last.batch("lm_head", &h)
+            }
+            #[cfg(not(target_feature = "avx512vnni"))]
             last.batch("lm_head", &h)
         } else {
             std::array::from_fn(|j| last.mv("lm_head", &h[j]))

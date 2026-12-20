@@ -140,6 +140,8 @@ pub(super) fn replay(
     positions: usize,
 ) -> Vec<(usize, usize, Vec<f32>)> {
     let mut decoder = Decoder {
+        #[cfg(target_feature = "avx512vnni")]
+        gpu_head: None,
         depth: 1,
         budget: crate::host::scheduler::DepthBudget::new(0),
         rolling: false,

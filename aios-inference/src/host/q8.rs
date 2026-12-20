@@ -237,6 +237,19 @@ struct ActQ8 {
     bias_scaled: Vec<f32>,
 }
 
+/// One activation record for the Stripe16 CUDA kernel, in native word order.
+#[cfg(target_feature = "avx512vnni")]
+pub(super) fn head_record(x: &[f32], dst: &mut Vec<u32>) {
+    assert_eq!(x.len(), 2048);
+    with_acts_q8([x], |a| {
+        let v = &a[0];
+        dst.extend(v.q.chunks_exact(4).map(|q| {
+            u32::from_le_bytes([q[0] as u8, q[1] as u8, q[2] as u8, q[3] as u8])
+        }));
+        dst.extend(v.d.iter().chain(&v.bias_scaled).map(|x| x.to_bits()));
+    });
+}
+
 #[cfg(target_feature = "avx512vnni")]
 impl ActQ8 {
     fn quantize_into(&mut self, x: &[f32]) {

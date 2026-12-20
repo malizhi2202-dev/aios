@@ -1,0 +1,103 @@
+diff --git a/aios-inference/examples/build_ptx.rs b/aios-inference/examples/build_ptx.rs
+index e07fc2d..fb3f2a6 100644
+--- a/aios-inference/examples/build_ptx.rs
++++ b/aios-inference/examples/build_ptx.rs
+@@ -29 +29,7 @@ fn main() {
+-    let source = CString::new(std::fs::read("src/host/resident.cu").unwrap()).unwrap();
++    let head = std::env::args().nth(2).as_deref() == Some("--qwen4-head");
++    let (src, name) = if head {
++        ("src/host/qwen4_head.cu", c"qwen4_head.cu")
++    } else {
++        ("src/host/resident.cu", c"resident.cu")
++    };
++    let source = CString::new(std::fs::read(src).unwrap()).unwrap();
+@@ -53 +59 @@ fn main() {
+-    for (dest, opt) in [
++    let normal = [
+@@ -56 +62,3 @@ fn main() {
+-    ] {
++    ];
++    let head_only = [("src/host/qwen4_head.ptx", &base[..])];
++    for &(dest, opt) in if head { &head_only[..] } else { &normal[..] } {
+@@ -63 +71 @@ fn main() {
+-                    c"resident.cu".as_ptr(),
++                    name.as_ptr(),
+diff --git a/aios-inference/src/host/gpu.rs b/aios-inference/src/host/gpu.rs
+index 7bc3c31..241d37a 100644
+--- a/aios-inference/src/host/gpu.rs
++++ b/aios-inference/src/host/gpu.rs
+@@ -76,0 +77,3 @@ mod graphs;
++#[cfg(target_feature = "avx512vnni")]
++#[path = "qwen4_head.rs"]
++pub(super) mod qwen4_head;
+diff --git a/aios-inference/src/host/q8.rs b/aios-inference/src/host/q8.rs
+index 8a8ab95..f6f1134 100644
+--- a/aios-inference/src/host/q8.rs
++++ b/aios-inference/src/host/q8.rs
+@@ -239,0 +240,13 @@ struct ActQ8 {
++/// One activation record for the Stripe16 CUDA kernel, in native word order.
++#[cfg(target_feature = "avx512vnni")]
++pub(super) fn head_record(x: &[f32], dst: &mut Vec<u32>) {
++    assert_eq!(x.len(), 2048);
++    with_acts_q8([x], |a| {
++        let v = &a[0];
++        dst.extend(v.q.chunks_exact(4).map(|q| {
++            u32::from_le_bytes([q[0] as u8, q[1] as u8, q[2] as u8, q[3] as u8])
++        }));
++        dst.extend(v.d.iter().chain(&v.bias_scaled).map(|x| x.to_bits()));
++    });
++}
++
+diff --git a/aios-inference/src/host/qwen4/mod.rs b/aios-inference/src/host/qwen4/mod.rs
+index 1a0c136..de88469 100644
+--- a/aios-inference/src/host/qwen4/mod.rs
++++ b/aios-inference/src/host/qwen4/mod.rs
+@@ -173,0 +174,2 @@ pub fn run(args: Vec<String>) {
++                #[cfg(target_feature = "avx512vnni")]
++                gpu_head: None,
+@@ -222,0 +225,16 @@ pub fn run(args: Vec<String>) {
++            match std::env::var("AIOS_Q4_GPU_HEAD").as_deref() {
++                Err(_) | Ok("0" | "off") => {}
++                Ok(mode @ ("1" | "verify")) => {
++                    assert!(joint_waves && q8::q4_stripe16_enabled(),
++                        "GPU head requires joint Stripe16 Q4 waves and native AVX-512 VNNI");
++                    #[cfg(target_feature = "avx512vnni")]
++                    {
++                        decoder.gpu_head = Some(crate::host::gpu::qwen4_head::Head::new(
++                            &decoder.w.matrices["lm_head.weight"], mode == "verify"
++                        ).expect("CUDA head initialization"));
++                    }
++                    #[cfg(not(target_feature = "avx512vnni"))]
++                    let _ = mode;
++                }
++                _ => panic!("AIOS_Q4_GPU_HEAD expects 0, off, 1 or verify"),
++            }
+diff --git a/aios-inference/src/host/qwen4/model.rs b/aios-inference/src/host/qwen4/model.rs
+index 2322552..3f5c80c 100644
+--- a/aios-inference/src/host/qwen4/model.rs
++++ b/aios-inference/src/host/qwen4/model.rs
+@@ -1042,0 +1043,2 @@ pub struct Decoder {
++    #[cfg(target_feature = "avx512vnni")]
++    pub(super) gpu_head: Option<crate::host::gpu::qwen4_head::Head>,
+@@ -1355,0 +1358,14 @@ impl Decoder {
++            #[cfg(target_feature = "avx512vnni")]
++            if let Some(gpu) = &mut self.gpu_head {
++                let scores = gpu.project(&h).expect("CUDA Q4 verifier head");
++                if gpu.verify {
++                    let reference = last.batch("lm_head", &h);
++                    for (a, b) in scores.iter().flatten().zip(reference.iter().flatten()) {
++                        assert_eq!(a.to_bits(), b.to_bits(), "CUDA and CPU head mismatch");
++                    }
++                }
++                scores
++            } else {
++                last.batch("lm_head", &h)
++            }
++            #[cfg(not(target_feature = "avx512vnni"))]
+diff --git a/aios-inference/src/host/resident.rs b/aios-inference/src/host/resident.rs
+index a9cc7d2..5317e01 100644
+--- a/aios-inference/src/host/resident.rs
++++ b/aios-inference/src/host/resident.rs
+@@ -1223 +1223 @@ impl Device {
+-    fn launch(&self, f: Handle, n: usize, threads: u32, args: &mut [u64]) -> Result<(), String> {
++    pub(super) fn launch(&self, f: Handle, n: usize, threads: u32, args: &mut [u64]) -> Result<(), String> {

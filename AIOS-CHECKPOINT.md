@@ -560,3 +560,4 @@
 | CPU-AUTO-RESIDENT | PASS（宿主功能） | dev e0a45e8 工作区，[命令、哈希及日志](docs/benchmark/records/auto-resident/README.md)。97 通过，30 忽略。三模型常驻两问通过。下一步高可用内存下复核 35B 自动预读，未验收吞吐与来宾。 |
 | CPU-0057-PRESSURE | PARTIAL（功能通过，无稳定提速） | dev e0a45e8 工作区，见 [0057 脚本、日志与程序散列](docs/benchmark/inference-sets/records/0057-auto-pressure/README.md)。0.6B 两次 1.5 GiB 负载下预读暂停和续读通过。小模型四档、35B Q4 单路输出一致，35B 自动均按需。未测来宾，下一步在空闲内存充足时复核 35B 预读。 |
 | GPU-TENSOR-0058 | DONE（候选回退） | dev dc99050，RTX 5070 Laptop 4B。[命令、散列、补丁和日志](docs/benchmark/inference-sets/records/0058-gpu-upload/README.md)。24 轮输出一致，复用上传缓冲混合 +0.11%，两路 −0.20%，不合入。未测高并发和来宾。下一步测设备各阶段耗时。 |
+| GPU-0059 | PARTIAL（可选 CUDA 输出层） | dev c9cb4a0 工作区，[0059 命令、摘要及原始日志](docs/benchmark/inference-sets/records/0059-q4-head/README.md)。35B 全 Q4，RTX 5070 Laptop。33 位置 logits 逐位一致，短测和四路全程回落，单题 256 解码 19.19 → 21.69，含启动持平。原生库 97 通过 30 忽略。未测来宾，重复长题取消，下一步转 GPU 专家矩阵。 |

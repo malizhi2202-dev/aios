@@ -48,6 +48,13 @@ node tools/experiments.cjs --check
 | --- | --- | --- | --- | --- | --- |
 | [0055-06](inference-sets/records/0055-gguf-fresh/README.md) | Qwen3 CPU | 新题 06 | 诊断 | 0.6B 首次单路 176.04 t/s，512/512 一致 | 同进程 |
 | [0055-4](inference-sets/records/0055-gguf-fresh/README.md) | Qwen3 CPU | 新题 4 | 诊断 | 4B + 0.6B 草稿首次单路 19.44 t/s，512/512 一致 | 同进程 |
+| [0059-GPU12](inference-sets/records/0059-q4-head/README.md) | 35B Q4 CPU GPU | 12 线程卸载输出层 | 实验保留 | 解码 24.13 → 22.81，全程 −5.58%，输出一致 | 0059-THREADS，默认关闭 |
+| [0059-LONG](inference-sets/records/0059-q4-head/README.md) | 35B Q4 CPU GPU | 12 线程连续解码 | 诊断 | 256 token 解码 19.19 → 21.69，含启动无优势 | 0050 固定题 |
+| [0059-REPEAT](inference-sets/records/0059-q4-head/README.md) | 35B Q4 CPU GPU | 8 线程进程内重复 | 中断 | 未启动，需求更正为 GPU 优先 | 0059-LONG |
+| [0059-MIX](inference-sets/records/0059-q4-head/README.md) | 35B Q4 CPU GPU | 12 线程四路混合 | 诊断 | 解码 29.81 → 30.26，全程 19.58 → 19.36 | 0059-GPU |
+| [0059-THREADS](inference-sets/records/0059-q4-head/README.md) | 35B Q4 CPU | 8/12 线程交替 | 诊断 | 解码 22.82 → 24.05，反向 8 线程更快 | 0057，保留默认 8 |
+| [0059-GPU](inference-sets/records/0059-q4-head/README.md) | 35B Q4 CPU GPU | 8 线程 CUDA 词表投影 | 实验保留 | 解码 25.87 → 24.20，全程 −3.43% | 0059-THREADS，默认关闭 |
+| [0059-VERIFY](inference-sets/records/0059-q4-head/README.md) | 35B Q4 CPU GPU | 全词表 logits 逐位比对 | 诊断 | NVRTC 补 DLL 搜索路径后通过，33 位置一致 | 0059-GPU，verify 只作诊断 |
 | [0058-UPLOAD](inference-sets/records/0058-gpu-upload/README.md) | GPU Tensor 4B | 复用元数据缓冲 | 回退 | 24 轮逐 token 一致，混合 +0.11%，2 路 −0.20% | dc99050，先测 GPU 阶段占比 |
 | [0057-RECHECK](inference-sets/records/0057-auto-pressure/README.md) | 35B CPU | 后续反向对照 | 诊断 | 同题一致，自动按需全程 −2.36%，未证实提速 | 对比 auto2/off3 与 off4/auto5 |
 | [0057-AB](inference-sets/records/0057-auto-pressure/README.md) | Windows CPU | AB | 诊断 | 三模型输出一致，4B、0.6B 单路全程 −0.27%、−0.57%，35B 自动按需 | AUTO-RESIDENT |
