@@ -8,7 +8,7 @@ AIOS 是用 Rust 编写的 x86_64 操作系统原型。它把模型放进本机�
 
 ## 自研通用推理引擎
 
-[AIOS Lab](aios-inference-lab/README.md) 用同一个 Windows 程序运行 Qwen3 4B、0.6B 和 Qwen4 35B-A3B。前两者已在 CPU 验证，35B 已验证 CPU 与 DirectX 12 混合推理。其他兼容模型可以使用模型路径和 token ID 接口。[多模型功能验证](docs/benchmark/records/20261221-general-lab/README.md)与下方历史性能成绩分开记录。
+[AIOS Lab](aios-inference-lab/README.md) 用同一个 Windows 程序运行 Qwen3 4B、0.6B 和 Qwen4 35B-A3B。三者均支持 CPU 与 DirectX 12 混合推理。两个 Qwen3 模型可选 GPU 词表投影，35B 还支持热点专家卸载。其他兼容模型可以使用模型路径和 token ID 接口。[小模型正确性验证](docs/benchmark/records/20261221-gguf-dx/README.md)和[混合推理速度](docs/benchmark/inference-sets/records/0083-gguf-dx/README.md)与下方历史纯 CPU 成绩分开记录。
 
 ## 推理性能
 

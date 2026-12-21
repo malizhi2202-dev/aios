@@ -10,6 +10,7 @@
 #include <vector>
 #include "stripe.h"
 #include "head8.h"
+#include "head6.h"
 #include "draft8.h"
 using Microsoft::WRL::ComPtr;
 using Buffer = ComPtr<ID3D12Resource>;
@@ -26,7 +27,7 @@ struct Backend {
     ComPtr<ID3D12CommandAllocator> alloc;
     ComPtr<ID3D12GraphicsCommandList> cmd;
     ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3D12PipelineState> shader,head8,draft8;
+    ComPtr<ID3D12PipelineState> shader,head8,draft8,head6;
     ComPtr<ID3D12Fence> fence;
     HANDLE event = nullptr;
     uint64_t seq=0;
@@ -173,9 +174,11 @@ API int dx_cache(Backend* b,const void* src,size_t n){
         return int(b->weights.size()-1);
     } catch(...){return -1;}
 }
-API int dx_run_v3(Backend* b,int key,const unsigned char* const* slices,unsigned count,
+static int run_projection(Backend* b,int key,const unsigned char* const* slices,unsigned count,
                const uint32_t* x,unsigned batch,unsigned rows,unsigned blocks,
-               unsigned reduce,void* result){
+               unsigned reduce,void* result,bool q6){
+    if(q6 && (key<0 || rows!=151936 || (blocks!=4 && blocks!=10) ||
+              batch>8 || reduce>1 || !x || !result)) return -1;
     const bool q8=(reduce & 2)!=0;
     const bool draft=q8 && rows==40960;
     reduce &= 1;
@@ -186,8 +189,8 @@ API int dx_run_v3(Backend* b,int key,const unsigned char* const* slices,unsigned
         if(key<0 || (!vocab && !expert && !(draft && !reduce && blocks==64 && batch==1)))return -1;
     }
     // The draft reads two ranges of the full resident Q8 head, always slot zero.
-    const size_t mat=size_t(draft?248320:rows)*blocks*(q8?36:18);
-    const size_t stride=blocks*(q8?17:10)+1;
+    const size_t mat=size_t(draft?248320:rows)*blocks*(q6?276:q8?36:18);
+    const size_t stride=blocks*(q6?128:q8?17:10)+1;
     const size_t n=size_t(batch)*stride*4;
     const size_t bytes=size_t(batch)*rows*(reduce?8:4)/(reduce?128:1);
     if(!rows || rows%16 || !blocks || !batch || bytes>Backend::capacity || n>2*Backend::MiB ||
@@ -206,9 +209,15 @@ API int dx_run_v3(Backend* b,int key,const unsigned char* const* slices,unsigned
         } else {
             w=b->weights.at(key).Get();
             const auto width=w->GetDesc().Width;
-            if(draft && width!=mat)return -1;
+            if((draft || q6) && width!=mat)return -1;
             if(!mat || width%mat || width/mat>256) return -1;
-            for(unsigned i=0;i<batch;++i) if(x[i*stride]>=width/mat) return -1;
+            if(!q6)for(unsigned i=0;i<batch;++i) if(x[i*stride]>=width/mat) return -1;
+        }
+        if(q6 && !b->head6){
+            D3D12_COMPUTE_PIPELINE_STATE_DESC ps={};
+            ps.pRootSignature=b->root.Get();
+            ps.CS={kHead6,sizeof(kHead6)};
+            check(b->dev->CreateComputePipelineState(&ps,IID_PPV_ARGS(&b->head6)));
         }
         if(draft && !b->draft8){
             D3D12_COMPUTE_PIPELINE_STATE_DESC ps={};
@@ -220,6 +229,7 @@ API int dx_run_v3(Backend* b,int key,const unsigned char* const* slices,unsigned
         b->begin();
         auto c=b->cmd.Get();
         if(q8)c->SetPipelineState(draft?b->draft8.Get():b->head8.Get());
+        if(q6)c->SetPipelineState(b->head6.Get());
         c->SetComputeRootSignature(b->root.Get());
         c->SetComputeRootShaderResourceView(0,w->GetGPUVirtualAddress());
         c->SetComputeRootShaderResourceView(1,b->input->GetGPUVirtualAddress());
@@ -238,4 +248,14 @@ API int dx_run_v3(Backend* b,int key,const unsigned char* const* slices,unsigned
         b->readback->Unmap(0,&empty);
         return 0;
     } catch(...){return -1;}
+}
+API int dx_run_v3(Backend* b,int key,const unsigned char* const* slices,unsigned count,
+               const uint32_t* x,unsigned batch,unsigned rows,unsigned blocks,
+               unsigned reduce,void* result){
+    return run_projection(b,key,slices,count,x,batch,rows,blocks,reduce,result,false);
+}
+// A separate symbol prevents older backends from interpreting Q6 records as Q4.
+API int dx_run_q6(Backend* b,int key,const uint32_t* x,unsigned batch,unsigned rows,
+                  unsigned blocks,unsigned reduce,void* result){
+    return run_projection(b,key,nullptr,0,x,batch,rows,blocks,reduce,result,true);
 }

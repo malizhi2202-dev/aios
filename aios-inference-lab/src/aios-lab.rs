@@ -3,10 +3,12 @@ use aios_inference_lab::{host::generic::GenericModel, precision::KvStorage, run_
 use std::{
     io::{self, BufRead, Write},
     path::Path,
+    time::Instant,
 };
 
 const USAGE: &str = "aios-lab generate MODEL MAX_NEW THREADS [STOP_ID,...]\n\
-    One whitespace-separated token ID sequence per line. Use trusted local weights only.\n\
+    One whitespace-separated token ID sequence per line. Separate fixed-length batch lanes with |.\n\
+    AIOS_LAB_GGUF_DX12=off|head|verify. Use trusted local weights only.\n\
     aios-lab waves|decode SOURCE CACHE ...  (Qwen4 35B native path)";
 
 fn bounded(s: &str, max: usize, name: &str) -> Result<usize, String> {
@@ -36,6 +38,12 @@ fn generate(args: &[String]) -> Result<(), String> {
     }
     let max = bounded(max, 131072, "MAX_NEW")?;
     let threads = bounded(threads, 64, "THREADS")?;
+    let mode = std::env::var("AIOS_LAB_GGUF_DX12").unwrap_or_else(|_| "off".into());
+    if !matches!(mode.as_str(), "off" | "head" | "verify") {
+        return Err("AIOS_LAB_GGUF_DX12 must be off, head or verify".into());
+    }
+    let timed = std::env::var("AIOS_LAB_TIMING").as_deref() == Ok("1");
+    let load = Instant::now();
     let mut model = GenericModel::open_auto(Path::new(path), KvStorage::Fp16, None, threads)?;
     let vocab = model.config.vocab_size;
     let context = model.config.context_length;
@@ -44,8 +52,17 @@ fn generate(args: &[String]) -> Result<(), String> {
         None => vec![],
     };
     let packed = model.repack_fast();
+    let backend = if mode == "off" {
+        "cpu"
+    } else {
+        model.enable_dx_head(mode == "verify")?;
+        "cpu+dx12"
+    };
+    if timed {
+        eprintln!("load_ns={}", load.elapsed().as_nanos())
+    }
     eprintln!(
-        "ready backend=cpu format={:?} arch={} layers={} hidden={} vocab={vocab} context={context} threads={threads} kv=fp16 repacked={packed}",
+        "ready backend={backend} format={:?} arch={} layers={} hidden={} vocab={vocab} context={context} threads={threads} kv=fp16 repacked={packed}",
         model.format, model.config.arch, model.config.num_layers, model.config.hidden_size
     );
     let mut out = io::stdout().lock();
@@ -54,12 +71,45 @@ fn generate(args: &[String]) -> Result<(), String> {
         if line.trim().is_empty() {
             continue;
         }
+        if line.contains('|') {
+            let lanes = line.split('|').count();
+            if !(2..=8).contains(&lanes) || !stops.is_empty() {
+                return Err("batch requires 2..8 lanes and no stop IDs".into());
+            }
+            let rows = line
+                .split('|')
+                .map(|s| ids(s.split_whitespace(), vocab))
+                .collect::<Result<Vec<_>, _>>()?;
+            if rows.iter().any(|r| r.is_empty() || r.len() + max > context) {
+                return Err(format!(
+                    "line {} empty lane or exceeds context {context}",
+                    i + 1
+                ));
+            }
+            let prompts: Vec<_> = rows.iter().map(Vec::as_slice).collect();
+            let start = Instant::now();
+            let (output, _) = model.generate_batch_concurrent(&prompts, &vec![max; lanes])?;
+            if timed {
+                eprintln!("batch={} total_ns={}", lanes, start.elapsed().as_nanos());
+            }
+            writeln!(
+                out,
+                "{{\"batch\":{lanes},\"stop\":\"limit\",\"ids\":{output:?}}}"
+            )
+            .and_then(|_| out.flush())
+            .map_err(|e| e.to_string())?;
+            continue;
+        }
         let prompt = ids(line.split_whitespace(), vocab)?;
         if prompt.len() + max > context {
             return Err(format!("line {} exceeds context {context}", i + 1));
         }
+        let start = Instant::now();
         model.reset();
         let mut next = model.prefill_greedy(&prompt)?;
+        let first = start.elapsed();
+        let mut gaps = Vec::new();
+        let mut last = first;
         let mut output = Vec::with_capacity(max);
         let stop = loop {
             output.push(next);
@@ -70,7 +120,15 @@ fn generate(args: &[String]) -> Result<(), String> {
                 break "limit";
             }
             next = model.forward_batch_greedy(&[next], prompt.len() + output.len() - 1)?[0];
+            if timed {
+                let elapsed = start.elapsed();
+                gaps.push((elapsed - last).as_nanos());
+                last = elapsed;
+            }
         };
+        if timed {
+            eprintln!("first_ns={} gaps_ns={gaps:?}", first.as_nanos());
+        }
         writeln!(
             out,
             "{{\"input\":{},\"stop\":\"{stop}\",\"ids\":{output:?}}}",

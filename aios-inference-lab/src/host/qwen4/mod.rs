@@ -16,7 +16,7 @@ use std::{
 pub mod channel;
 mod columns;
 #[cfg(target_feature = "avx512vnni")]
-mod dx12;
+pub(crate) mod dx12;
 pub mod expert;
 mod layout;
 pub mod model;

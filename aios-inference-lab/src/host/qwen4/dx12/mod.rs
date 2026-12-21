@@ -8,6 +8,7 @@ use super::{
 };
 use std::{collections::HashMap, ffi::c_void, os::windows::ffi::OsStrExt, time::Instant};
 mod hot;
+pub(crate) mod head6;
 type CacheFn = unsafe extern "C" fn(Ptr, *const u8, usize) -> i32;
 type Ptr = *mut c_void;
 #[link(name = "kernel32")]

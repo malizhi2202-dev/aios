@@ -112,19 +112,23 @@ function ask35(text, limit) {
   }
 }
 
-function ask(size, text, limit='128') {
+function ask(size, text, limit='128', backend) {
   if ((!files.has(size) && size!=='35B') || !text?.trim() || Buffer.byteLength(text)>8192 ||
-      !/^\d+$/.test(limit) || +limit<1 || +limit>2048)
-    throw Error('Usage: node aios-inference-lab/ask.cjs 4B|0.6B|35B "question" [1..2048]');
+      !/^\d+$/.test(limit) || +limit<1 || +limit>2048 ||
+      (backend!==undefined && (size==='35B' || !['cpu','dx12','verify'].includes(backend))))
+    throw Error('Usage: node aios-inference-lab/ask.cjs 4B|0.6B|35B "question" [1..2048] [cpu|dx12|verify (Qwen3 only)]');
   if (size==='35B') return ask35(text, limit);
   const file = path.join(root, 'models', files.get(size));
   const t = tokenizer(file);
   const result = spawnSync(exe,
     ['generate',file,limit,'8',t.stops.join(',')],
     {input:t.prompt(text).join(' ')+'\n',encoding:'utf8',windowsHide:true,
-      env:{...process.env,AIOS_CPU_TILE_MODE:'matrix'}});
+      env:{...process.env,AIOS_CPU_TILE_MODE:'matrix',
+        AIOS_LAB_GGUF_DX12:backend===undefined ? (process.env.AIOS_LAB_GGUF_DX12 ?? 'off')
+          : ({cpu:'off',dx12:'head',verify:'verify'})[backend]}});
   if (result.error) throw result.error;
   if (result.status !== 0) throw Error(result.stderr);
+  if (result.stderr.includes('dx6_calls=')) process.stderr.write(result.stderr);
   return t.decode(JSON.parse(result.stdout).ids);
 }
 if (require.main === module) console.log(ask(...process.argv.slice(2)));

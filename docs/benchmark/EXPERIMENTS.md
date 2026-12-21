@@ -51,6 +51,10 @@ node tools/experiments.cjs --check
 | [CACHE-TRIM-0037](records/cache-trim-0037/README.md) | 35B 混合 | 0037 按现有策略精简未加载的文件 | 已采用 | 对照 0065 单路和 8 路各 32 题，1024 个输出 token 全部匹配，移除 7.64 GiB | 当前 policy 专用，变更需重建完整缓存 |
 | [CACHE-CLEANUP-RUST-R1-4B](records/cache-cleanup-rust-r1-4b/README.md) | 工作区清理 | Rust 调试缓存、R1 重复盘、4B GGUF 副本 | 已采用 | 释放空间实测 11.43 GiB。R1 独立文件已试还原，4B 启动脚本路径及文件摘要已核对 | 未启动推理或来宾，按需恢复旧 R1 盘 |
 | [CACHE-CLEANUP-0034-0036](records/cache-cleanup-0034-0036/README.md) | 35B 缓存 | 用户确认清理旧列布局与双精度中间权重 | 已采用 | 释放 41.529 GiB，保留校验清单及 0037 运行权重 | 复跑 0034 列布局、0036 或重新打包 0037 前需重建相应缓存 |
+| [0083-NOPOLL](inference-sets/records/0083-gguf-dx/README.md) | 4B 和 0.6B | 不启动外部监控的复测 | 实验保留 | 单路 32 题 4B 17.83→19.44，0.6B 116.64→152.96，逐题无退步 | 各并发档前 8 题。2、4 路方向不稳，8 路分别 −4.78%、−8.69% |
+| [0083-4B](inference-sets/records/0083-gguf-dx/README.md) | 4B Q4_K_M | DX12 Q6_K 输出与 CPU 正反比较 | 实验保留 | 32 题各档与 8 题长答均一致。监控下单路 13.65→19.00，64 token 13.36→18.87 | 无监控短答 +9.04%，8 路前 8 题 −4.78%，手动启用 |
+| [0083-06](inference-sets/records/0083-gguf-dx/README.md) | 0.6B Q4_K_M | DX12 Q6_K 输出与 CPU 正反比较 | 实验保留 | 32 题各档与 8 题长答均一致。监控下单路 96.38→143.01，64 token 90.57→142.45 | 无监控短答 +31.14%，8 路前 8 题 −8.69%，手动启用 |
+| [20261221-GGUF-DX](records/20261221-gguf-dx/README.md) | 4B 和 0.6B | 自研 Q6_K DX12 词表，CPU 计算主干 | 已采用 | 每个模型 0054 单路 32/32、多路 14/14，115319424 个分数逐位一致，边界和文本 6/6 | 选配，默认 CPU。35B Q8 共享 DLL 回归 4/4 |
 | [20261221-GENERAL](records/20261221-general-lab/README.md) | 通用引擎 | 新程序接入多模型生成和文本入口 | 已采用 | 4B、0.6B 各 32/32 与 0054 一致，35B 4/4 与 0068 一致。补齐 resident 模块，修正 DX12 日志读取 | 小模型 CPU、35B 混合，其他架构仅合成测试，不做性能排名 |
 | [0082-REPEAT](inference-sets/records/0082-q8-ple-repeat/README.md) | 35B DX12 | 0082 首次原题复跑预填充期间监控中断后独立复测 | 未复现 | 0081 组合 E 全 32 题逐步一致，29 号首字 1.303 秒，生成 15.45 token/s，PLE 0.74 ms/token | 首次异常记录保留，两次均不计入新题排名 |
 | [0082-WARM](inference-sets/records/0082-q8-ple/README.md) | 35B DX12 | 读取接近时补测 A3→D3，反向用 D2→A2 | 不采用 | 256 组 14.74→14.83，反序 +0.74%、正序 +0.41%。两组各 5/8 长题变慢，去掉 1 号合并 −0.24% | 投影耗时 −1.89%，默认关。逐题分析舍入断言已修正，未改结果 |

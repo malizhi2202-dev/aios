@@ -31,6 +31,7 @@ if defined VSCMD_VER goto :compile
 if /i not "%VSCMD_ARG_TGT_ARCH%"=="x64" goto :fail
 dxc.exe -T cs_6_4 -E main -O3 -Fh "%OUT%\stripe.h" -Vn kShader "%SRC%\stripe.hlsl" || goto :fail
 dxc.exe -D Q8_HEAD=1 -T cs_6_4 -E main -O3 -Fh "%OUT%\head8.h" -Vn kHead8 "%SRC%\stripe.hlsl" || goto :fail
+dxc.exe -T cs_6_4 -E main -O3 -Gis -Fh "%OUT%\head6.h" -Vn kHead6 "%SRC%\head6.hlsl" || goto :fail
 dxc.exe -D Q8_DRAFT=1 -T cs_6_4 -E main -O3 -Fh "%OUT%\draft8.h" -Vn kDraft8 "%SRC%\stripe.hlsl" || goto :fail
 cl.exe /nologo /O2 /EHsc /std:c++17 /LD /MD /I"%OUT%" /Fo"%OUT%\backend.obj" "%SRC%\backend.cpp" /link d3d12.lib dxgi.lib /OUT:"%OUT%\release\aios_dx12.dll" /IMPLIB:"%OUT%\aios_dx12.lib" || goto :fail
 set "RUSTFLAGS=-C target-cpu=native"

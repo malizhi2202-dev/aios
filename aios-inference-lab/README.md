@@ -4,8 +4,8 @@
 
 | 模型 | 文本入口 | 当前实测范围 |
 |---|---|---|
-| Qwen3-4B-Instruct-2507 Q4_K_M | `4B` | CPU，8 线程，FP16 分页 KV，253 个矩阵重排，独立生成 |
-| Qwen3-0.6B Q4_K_M | `0.6B` | CPU，8 线程，FP16 分页 KV，197 个矩阵重排，独立生成 |
+| Qwen3-4B-Instruct-2507 Q4_K_M | `4B` | CPU 或 CPU＋DX12，8 线程，FP16 分页 KV，253 个矩阵重排 |
+| Qwen3-0.6B Q4_K_M | `0.6B` | CPU 或 CPU＋DX12，8 线程，FP16 分页 KV，197 个矩阵重排 |
 | Qwen4-35B-A3B 全 Q8 | `35B` | 10 个 CPU 线程，D3D12 词表和热点专家，Q8 MTP |
 | 其他兼容模型 | `generate` 加模型路径及分词后的 ID | 通用 CPU 加载和生成。已测试合成 Llama 结构及合成 MoE，其他真实权重需逐个核验 |
 
@@ -16,12 +16,36 @@
 ```powershell
 tools/Build-Qwen4Dx.cmd general
 if ($LASTEXITCODE) { throw 'Build failed' }
-node aios-inference-lab/ask.cjs 4B "解释一下什么是共振。" 128
-node aios-inference-lab/ask.cjs 0.6B "介绍下共振。" 256
+node aios-inference-lab/ask.cjs 4B "解释一下什么是共振。" 128 dx12
+node aios-inference-lab/ask.cjs 0.6B "介绍下共振。" 256 dx12
 node aios-inference-lab/ask.cjs 35B "键盘有啥特点？" 128
 ```
 
 [文本入口](ask.cjs)每次启动一个进程。小模型分别从 `models/` 下同名 GGUF 读取各自的词表和权重。0.6B 可能先输出思考内容。35B 使用本机 8 GB 显存配置，需准备 `models/qwen4-parts`、`output/qwen4-q8-v1`、`output/qwen4-mtp-q8-v1` 和 0066 热点表。仅支持单行问题，输入和生成上限合计不超过 2048 token。35B 分词脚本显式调用新程序，不会回退到旧程序。
+
+## Qwen3 的混合推理
+
+| 模型 | 纯 CPU 单路 | CPU＋DX12 单路 | 单路变化 | 固定题 / 新题 |
+|---|---:|---:|---:|---|
+| Qwen3-0.6B | 116.64 | 152.96 | +31.14% | 32/32、32/32 一致 |
+| Qwen3-4B | 17.83 | 19.44 | +9.04% | 32/32、32/32 一致 |
+
+单位为 token/s。Ryzen 9 8945HX、32 GB、RTX 5070 Laptop 8 GB，模型加载后连续回答 32 题，每题生成 16 token，统计首字后速度。CPU 与混合各两轮，关闭外部资源轮询。两种模型均逐 token 对照。**连续单路可开启 DX12**。2 和 4 路复测增幅不稳定，8 路抽测 0.6B、4B 分别慢 8.69%、4.78%。混合路径还有设备初始化开销，默认保留 CPU。
+
+小模型的末尾参数可选 `cpu`、`dx12` 或 `verify`。省略时读取 `AIOS_LAB_GGUF_DX12`，未设置时默认 CPU。选用 DX12 后，CPU 负责嵌入、注意力、前馈网络和 KV，显卡执行整张 Q6_K 词表的投影和分组取最大值，CPU 选出最终 token。4B 和 0.6B 在显卡上的词表副本分别约 400 和 160 MiB，另有运行时开销。只验证了表中两份 GGUF。当前混合路径需要按本机 AVX-512 VNNI 指令集编译的程序、支持相应着色器的 DX12 设备和配套的 `aios_dx12.dll`，显式启用失败会报错。
+
+使用 `generate` 时，环境变量的三个取值为 `off`、`head`、`verify`。`verify` 额外回读全部分数与 CPU 逐位比较，只用于排查差异。开启 `AIOS_LAB_TIMING=1` 可在标准错误中查看加载时间、首字时间和生成间隔。退出时查看 `dx6_calls` 确认实际调用。
+
+```powershell
+$env:AIOS_CPU_TILE_MODE='matrix'
+$env:AIOS_LAB_GGUF_DX12='head'
+$env:AIOS_LAB_TIMING='1'
+$ids=Get-Content docs/benchmark/inference-sets/records/0083-gguf-dx/short.ids -TotalCount 3
+($ids[1..2] -join '|') | & output/aios-lab/release/aios-lab.exe generate models/Qwen3-0.6B-Q4_K_M.gguf 16 8
+Remove-Item Env:AIOS_LAB_GGUF_DX12, Env:AIOS_LAB_TIMING, Env:AIOS_CPU_TILE_MODE
+```
+
+同一行以 `|` 分隔 2 至 8 个请求，每路独立 KV、固定相同输出长度。批处理暂不接受停止 ID，也不支持运行中加入请求。批次计时覆盖预填充到最后一个 token。[逐位验证与边界用例](../docs/benchmark/records/20261221-gguf-dx/README.md) · [单路和批处理实测](../docs/benchmark/inference-sets/records/0083-gguf-dx/README.md)
 
 ## 其他模型与连续请求
 
@@ -33,7 +57,7 @@ Get-Content docs/benchmark/inference-sets/records/0054-gguf-resident/ids.tsv |
   & $exe generate models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf 16 8 151645,151643
 ```
 
-使用其他模型时请替换文件、分词器、模板及停止 ID。加载器支持识别 GGUF、Safetensors、AIOS 和部分 ONNX 权重，自研 ONNX 文件解析器不调用 ONNX Runtime。容器可识别不能保证架构、张量布局和量化都兼容。适配新架构时，先用已知输出验证 token，再测性能。[本轮功能证据](../docs/benchmark/records/20261221-general-lab/README.md)没有覆盖小模型的 GPU 加速。
+使用其他模型时请替换文件、分词器、模板及停止 ID。加载器支持识别 GGUF、Safetensors、AIOS 和部分 ONNX 权重，自研 ONNX 文件解析器不调用 ONNX Runtime。容器可识别不能保证架构、张量布局和量化都兼容。适配新架构时，先用已知输出验证 token，再测性能。[初版 CPU 及 35B 验证记录](../docs/benchmark/records/20261221-general-lab/README.md)
 
 ## 35B 专项和早期命令
 
