@@ -6,7 +6,7 @@
 
 ## 硬性要求
 
-新引擎在 `codex/qwen4-35b-lab` 分支开发。原 CUDA 与 CPU 程序保留在 `refs/heads/dev` 的 `933781299556fe28f93c081e0354021e5b5bc68c`。仓库另有同名标签 `refs/tags/dev`，核对冻结点时使用完整分支引用。
+新引擎在 `codex/aios-inference-lab` 分支开发。原 CUDA 与 CPU 程序保留在 `refs/heads/dev` 的 `933781299556fe28f93c081e0354021e5b5bc68c`。仓库另有同名标签 `refs/tags/dev`，核对冻结点时使用完整分支引用。
 
 1. **完全不依赖第三方推理和计算实现。** 新引擎的构建、链接、运行和回退路径均禁止使用 CUDA、cuDNN、cuBLAS、TensorRT、llama.cpp、ONNX Runtime、PyTorch 或其他第三方推理框架、计算内核和加速库。即使能提速也不例外。允许操作系统原生接口、硬件驱动、DirectX 12、HLSL 与 CPU 原生指令集。
 2. **自主实现。** CPU 和 GPU 内核、量化算法、内存管理与调度均自行编写。可从 GitHub、X、社区和技术报告研究算法、查找对手成绩。外部引擎仅用于独立对标，禁止复制其内核或接入产品。交付时核对构建依赖、二进制导入、动态加载与实际执行路径。历史 CUDA 试验只保留为研究记录。
