@@ -1,0 +1,146 @@
+diff --git a/aios-inference-lab/src/host/qwen4/dx12/hot.rs b/aios-inference-lab/src/host/qwen4/dx12/hot.rs
+index 2df376c..9bb99e2 100644
+--- a/aios-inference-lab/src/host/qwen4/dx12/hot.rs
++++ b/aios-inference-lab/src/host/qwen4/dx12/hot.rs
+@@ -22,8 +22,6 @@ type Files = [Arc<File>; 2];
+ type Rows = Vec<(usize, usize)>;
+ 
+ pub(in crate::host::qwen4) struct Worker {
+-    pub(in crate::host::qwen4) limits: Option<[usize; 40]>,
+-    pub(in crate::host::qwen4) peak: [usize; 40],
+     map: Vec<[u8; 256]>,
+     send: Option<SyncSender<Request>>,
+     receive: Receiver<Vec<u32>>,
+@@ -72,36 +70,10 @@ fn plan(data: &str, k: usize) -> Vec<[u8; 256]> {
+     assert_eq!(layers.len(), 40);
+     layers
+ }
+-// Distribute the same 40 * 96 slots by historical marginal count after
+-// removing the GPU ranks. Prefer shallower ranks on ties, then layer ID.
+-fn cpu_limits(data: &str) -> [usize; 40] {
+-    const K: usize = 42;
+-    const MIN: usize = 64;
+-    const MAX: usize = 128;
+-    let mut limits = [MIN; 40];
+-    let mut extra = Vec::with_capacity(40 * (MAX - MIN));
+-    for (layer, row) in data.lines().enumerate() {
+-        let mut counts: Vec<u64> = row.split_whitespace().map(|v| v.parse().unwrap()).collect();
+-        assert_eq!(counts.len(), 256);
+-        counts.sort_unstable_by(|a, b| b.cmp(a));
+-        for rank in MIN..MAX {
+-            extra.push((std::cmp::Reverse(counts[K + rank]), rank, layer));
+-        }
+-    }
+-    assert_eq!(extra.len(), 40 * (MAX - MIN));
+-    extra.sort_unstable();
+-    for (_, _, layer) in extra.into_iter().take(40 * (96 - MIN)) {
+-        limits[layer] += 1;
+-    }
+-    assert_eq!(limits.iter().sum::<usize>(), 3840);
+-    limits
+-}
+ impl Worker {
+     pub(super) fn new(w: &Weights, profile: &str, verify: bool) -> Self {
+         let request = std::env::var("AIOS_LAB_HOT_K").unwrap_or_else(|_| "24".into());
+         let counts = std::fs::read_to_string(profile).expect("Q8 calibration profile");
+-        let limits = (std::env::var("AIOS_LAB_LAYER_SLOTS").as_deref() == Ok("1"))
+-            .then(|| cpu_limits(&counts));
+         let files: Vec<Files> = w
+             .experts
+             .iter()
+@@ -210,8 +182,6 @@ impl Worker {
+             .expect("Q8 GPU queue");
+         let map = wait.recv().expect("GPU setup");
+         Self {
+-            limits,
+-            peak: [0; 40],
+             map,
+             send: Some(send),
+             receive,
+@@ -275,9 +245,6 @@ impl Worker {
+ }
+ impl Drop for Worker {
+     fn drop(&mut self) {
+-        if let Some(limits) = self.limits {
+-            eprintln!("cpu_limits={limits:?} peak_slots={:?}", self.peak);
+-        }
+         self.send.take();
+         if let Some(handle) = self.handle.take() {
+             handle.join().unwrap();
+@@ -322,18 +289,6 @@ mod tests {
+         }
+     }
+ 
+-    #[test]
+-    fn cpu_limits_keep_budget_and_break_ties_by_rank() {
+-        let uniform = vec![vec!["1"; 256].join(" "); 40];
+-        assert_eq!(cpu_limits(&uniform.join("\n")), [96; 40]);
+-        let mut rows = uniform;
+-        for row in &mut rows[..20] {
+-            *row = vec!["2"; 256].join(" ");
+-        }
+-        let limits = cpu_limits(&rows.join("\n"));
+-        assert_eq!(&limits[..20], &[128; 20]);
+-        assert_eq!(&limits[20..], &[64; 20]);
+-    }
+     #[test]
+     fn capacity_is_per_layer() {
+         let mut rows = Vec::new();
+diff --git a/aios-inference-lab/src/host/qwen4/model/schedule.rs b/aios-inference-lab/src/host/qwen4/model/schedule.rs
+index 95f4aac..33e19da 100644
+--- a/aios-inference-lab/src/host/qwen4/model/schedule.rs
++++ b/aios-inference-lab/src/host/qwen4/model/schedule.rs
+@@ -231,9 +231,6 @@ impl Layer<'_> {
+         stats: &mut Stats,
+     ) -> [V; N] {
+         let files = &self.w.experts[layer];
+-        #[cfg(target_feature = "avx512vnni")]
+-        let cap = self.dx.as_deref().and_then(|dx| dx.hot.as_ref())
+-            .and_then(|hot| hot.limits.as_ref()).map_or(cap, |limits| limits[layer]);
+         let policy = files[0].residual.as_ref();
+         let inputs = Inputs {
+             x,
+@@ -464,12 +461,6 @@ impl Layer<'_> {
+             readers.spare.push(cache.lru.pop_back().unwrap());
+         }
+         #[cfg(target_feature = "avx512vnni")]
+-        if let Some(hot) = self.dx.as_deref_mut().and_then(|dx| dx.hot.as_mut())
+-            && hot.limits.is_some()
+-        {
+-            hot.peak[layer] = hot.peak[layer].max(cache.lru.len());
+-        }
+-        #[cfg(target_feature = "avx512vnni")]
+         if !hot_rows.is_empty() {
+             let result = self
+                 .dx
+diff --git a/aios-inference-lab/src/host/qwen4/mod.rs b/aios-inference-lab/src/host/qwen4/mod.rs
+index 46d02c1..d4a4548 100644
+--- a/aios-inference-lab/src/host/qwen4/mod.rs
++++ b/aios-inference-lab/src/host/qwen4/mod.rs
+@@ -261,14 +261,6 @@ pub fn run(args: Vec<String>) {
+                     "GPU draft requires full Q8 and DX12 head"
+                 );
+             }
+-            if std::env::var("AIOS_LAB_LAYER_SLOTS").as_deref() == Ok("1") {
+-                assert!(
+-                    std::env::var_os("AIOS_LAB_HOT_PROFILE").is_some()
+-                        && std::env::var("AIOS_LAB_HOT_K").as_deref() == Ok("42")
+-                        && cap == 96 && decoder.allocation.is_none(),
+-                    "layer slots require K42, 96 CPU slots and no other rebalancer"
+-                );
+-            }
+             if std::env::var_os("AIOS_LAB_HOT_PROFILE").is_some() {
+                 assert!(joint_waves && !force_q4 && residual.is_none() && dx_mode == "head");
+             }
+diff --git a/tools/Build-Qwen4Dx.cmd b/tools/Build-Qwen4Dx.cmd
+index b48d82b..56fa749 100644
+--- a/tools/Build-Qwen4Dx.cmd
++++ b/tools/Build-Qwen4Dx.cmd
+@@ -14,7 +14,6 @@ if /i "%~1"=="phase" set "OUT=output\35-lab-phase"
+ if /i "%~1"=="draft" set "OUT=output\35-lab-draft"
+ if /i "%~1"=="moe" set "OUT=output\35-lab-moe"
+ if /i "%~1"=="hits" set "OUT=output\35-lab-hits"
+-if /i "%~1"=="slots" set "OUT=output\35-lab-slots"
+ if not exist "%OUT%\release" mkdir "%OUT%\release" || goto :fail
+ if defined VSCMD_VER goto :compile
+   for /f "usebackq tokens=*" %%V in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%V"

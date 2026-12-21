@@ -1,0 +1,256 @@
+diff --git a/aios-inference-lab/src/host/qwen4/model.rs b/aios-inference-lab/src/host/qwen4/model.rs
+index 28a5b35..a1a30ad 100644
+--- a/aios-inference-lab/src/host/qwen4/model.rs
++++ b/aios-inference-lab/src/host/qwen4/model.rs
+@@ -320,11 +320,6 @@ pub enum WaveWeights {
+ }
+ #[derive(Default, Clone, Copy)]
+ pub(super) struct MoeParts {
+-    pub small_hits: usize,
+-    pub small_vectors: usize,
+-    pub paired_vectors: usize,
+-    pub verified_vectors: usize,
+-    pub small_ms: f64,
+     pub layers: usize,
+     pub hits: usize,
+     pub cold: usize,
+@@ -339,8 +334,6 @@ pub(super) struct MoeParts {
+ }
+ #[derive(Default)]
+ pub struct Stats {
+-    pub(super) pair_hits: bool,
+-    pub(super) verify_hits: bool,
+     pub(super) moe_parts: Option<[MoeParts; 2]>,
+     pub(super) cold_rows: bool,
+     pub(super) check_rows: bool,
+diff --git a/aios-inference-lab/src/host/qwen4/model/schedule.rs b/aios-inference-lab/src/host/qwen4/model/schedule.rs
+index 33e19da..eb75f51 100644
+--- a/aios-inference-lab/src/host/qwen4/model/schedule.rs
++++ b/aios-inference-lab/src/host/qwen4/model/schedule.rs
+@@ -63,68 +63,7 @@ struct Inputs<'a> {
+ fn single_cold(jobs: &[Job], cold: bool) -> bool {
+     cold && jobs.len() == 1 && jobs[0].slots.len() == 1
+ }
+-fn fits_pairs(jobs: &[Job], workers: usize) -> bool {
+-    !jobs.is_empty() && jobs.len() <= workers / 2
+-        && jobs.iter().all(|j| (1..=8).contains(&j.slots.len()))
+-}
+-
+-// The first producer leaves its vectors and returns. The other always
+-// evaluates SiLU(gate) * up in the original order, regardless of who won.
+-fn combine(first: &OnceLock<Vec<V>>, own: Vec<V>, up: bool) -> Option<Vec<V>> {
+-    let mut mid = first.set(own).err()?;
+-    let other = first.get().unwrap();
+-    assert_eq!(other.len(), mid.len());
+-    for (a, b) in mid.iter_mut().zip(other) {
+-        assert_eq!(a.len(), b.len());
+-        for (x, &y) in a.iter_mut().zip(b) {
+-            *x = if up { silu(y) * *x } else { silu(*x) * y };
+-        }
+-    }
+-    Some(mid)
+-}
+ impl Inputs<'_> {
+-    fn half<const N: usize>(&self, job: &Job, first: &OnceLock<Vec<V>>, up: bool, verify: bool) {
+-        let e = job.expert.as_ref().unwrap();
+-        let (g, u, d) = e.q8_projections();
+-        let x: [&[f32]; N] = std::array::from_fn(|i| self.x[job.slots[i].0].as_slice());
+-        let own = q8::local_batch(if up { u } else { g }, x);
+-        let Some(mid) = combine(first, Vec::from(own), up) else {
+-            return;
+-        };
+-        let y = q8::local_batch::<N>(d, std::array::from_fn(|i| mid[i].as_slice()));
+-        if verify {
+-            let expected = e.tiled(x, [&[]; N]);
+-            for (a, b) in y.iter().zip(&expected) {
+-                assert_eq!(a.len(), b.len());
+-                assert!(a.iter().zip(b).all(|(l,r)| l.to_bits() == r.to_bits()),
+-                        "paired hit mismatch for expert {}", e.id);
+-            }
+-        }
+-        for (&(row, rank), v) in job.slots.iter().zip(y) {
+-            self.values[row][rank].set(v).unwrap();
+-        }
+-    }
+-    fn paired(&self, pool: &mut Pool, jobs: &[Job], verify: bool) {
+-        let first: Vec<_> = jobs.iter().map(|_| OnceLock::new()).collect();
+-        pool.scope(2 * jobs.len(), |tid, _| {
+-            let i = tid / 2;
+-            let job = &jobs[i];
+-            macro_rules! run {
+-                ($n:literal) => { self.half::<$n>(job, &first[i], tid % 2 == 1, verify) };
+-            }
+-            match job.slots.len() {
+-                1 => run!(1),
+-                2 => run!(2),
+-                3 => run!(3),
+-                4 => run!(4),
+-                5 => run!(5),
+-                6 => run!(6),
+-                7 => run!(7),
+-                8 => run!(8),
+-                _ => unreachable!(),
+-            }
+-        });
+-    }
+     fn tile<const N: usize>(&self, e: &Expert, s: &[(usize, usize)]) {
+         let y = e.tiled::<N>(
+             std::array::from_fn(|k| self.x[s[k].0].as_slice()),
+@@ -135,17 +74,14 @@ impl Inputs<'_> {
+         }
+     }
+     // Called outside Pool::scope. Never submit a nested projection from a worker.
+-    fn cpu_batch(&self, pool: &mut Pool, jobs: &[Job], stats: &mut Stats, cold: bool, hot_q8: bool) {
++    fn cpu_batch(&self, pool: &mut Pool, jobs: &[Job], stats: &mut Stats, cold: bool, allow_rows: bool) {
+         if jobs.is_empty() {
+             return;
+         }
+         let timer = stats.moe_parts.as_ref().map(|_| Instant::now());
+         let single = single_cold(jobs, cold);
+-        let parallel = single && hot_q8 && stats.cold_rows;
+-        let small = !cold && hot_q8 && fits_pairs(jobs, pool.dispatch_threads(1));
+-        if small && stats.pair_hits {
+-            self.paired(pool, jobs, stats.verify_hits);
+-        } else if parallel {
++        let parallel = single && allow_rows;
++        if parallel {
+             let (row, rank) = jobs[0].slots[0];
+             let expert = jobs[0].expert.as_ref().unwrap();
+             let y = expert.parallel(&self.x[row], pool);
+@@ -174,18 +110,6 @@ impl Inputs<'_> {
+             } else {
+                 p.hits += jobs.len();
+                 p.hit_ms += ms;
+-                if small {
+-                    let vectors: usize = jobs.iter().map(|j| j.slots.len()).sum();
+-                    p.small_hits += jobs.len();
+-                    p.small_vectors += vectors;
+-                    p.small_ms += ms;
+-                    if stats.pair_hits {
+-                        p.paired_vectors += vectors;
+-                        if stats.verify_hits {
+-                            p.verified_vectors += vectors;
+-                        }
+-                    }
+-                }
+             }
+         }
+     }
+@@ -377,12 +301,11 @@ impl Layer<'_> {
+         #[cfg(not(target_feature = "avx512vnni"))]
+         let fuse = false;
+         #[cfg(target_feature = "avx512vnni")]
+-        let hot_q8 = (stats.cold_rows || stats.pair_hits || stats.moe_parts.is_some())
+-            && stats.after_first && !fuse && policy.is_none()
++        let allow_rows = stats.cold_rows && stats.after_first && !fuse && policy.is_none()
+             && self.dx.as_deref().is_some_and(|dx| dx.hot.is_some())
+             && q8::weight_format() == q8::WeightFormat::Q8;
+         #[cfg(not(target_feature = "avx512vnni"))]
+-        let hot_q8 = false;
++        let allow_rows = false;
+         let phase = stats.after_first as usize;
+         let dense = |stats: &mut Stats, layer: &mut Self| {
+             let t = stats.moe_parts.as_ref().map(|_| Instant::now());
+@@ -416,7 +339,7 @@ impl Layer<'_> {
+                 }
+             }
+             output.get_or_insert_with(|| dense(stats, self));
+-            inputs.cpu_batch(self.pool, previous, stats, previous_cold, hot_q8);
++            inputs.cpu_batch(self.pool, previous, stats, previous_cold, allow_rows);
+             let wait = Instant::now();
+             if fuse {
+                 assert_eq!(tasks.len(), chunk.len());
+@@ -452,7 +375,7 @@ impl Layer<'_> {
+             previous_cold = true;
+         }
+         let mut out = output.unwrap_or_else(|| dense(stats, self));
+-        inputs.cpu_batch(self.pool, previous, stats, previous_cold, hot_q8);
++        inputs.cpu_batch(self.pool, previous, stats, previous_cold, allow_rows);
+         for j in jobs.into_iter().rev() {
+             cache.lru.push_front(j.expert.unwrap())
+         }
+@@ -489,25 +412,6 @@ impl Layer<'_> {
+     }
+ }
+ #[test]
+-fn hit_pairs_fit_one_tile_per_expert_and_never_oversubscribe() {
+-    assert!(!fits_pairs(&[], 8));
+-    assert!(fits_pairs(&group(&[vec![2, 3, 4, 5]]), 8));
+-    assert!(!fits_pairs(&group(&[vec![2, 3, 4, 5]]), 7));
+-    assert!(fits_pairs(&group(&vec![vec![2]; 8]), 2));
+-    assert!(!fits_pairs(&group(&vec![vec![2]; 9]), 2));
+-}
+-#[test]
+-fn hit_pair_both_completion_orders_produce_identical_bits() {
+-    for up_first in [false, true] {
+-        let first = OnceLock::new();
+-        let values = |up| if up { vec![vec![0.25, -3.]] } else { vec![vec![-2., 0.5]] };
+-        assert!(combine(&first, values(up_first), up_first).is_none());
+-        let y = combine(&first, values(!up_first), !up_first).unwrap();
+-        assert_eq!(y[0][0].to_bits(), (silu(-2.) * 0.25).to_bits());
+-        assert_eq!(y[0][1].to_bits(), (silu(0.5) * -3.).to_bits());
+-    }
+-}
+-#[test]
+ fn row_split_excludes_hits_shared_positions_and_multi_expert_batches() {
+     assert!(!single_cold(&[], true));
+     let one = group(&[vec![23]]);
+diff --git a/aios-inference-lab/src/host/qwen4/waves/joint.rs b/aios-inference-lab/src/host/qwen4/waves/joint.rs
+index 8101017..6376450 100644
+--- a/aios-inference-lab/src/host/qwen4/waves/joint.rs
++++ b/aios-inference-lab/src/host/qwen4/waves/joint.rs
+@@ -83,11 +83,7 @@ pub(super) fn execute(
+     assert!(matches!(mode.as_str(), "0" | "1" | "verify"));
+     s.cold_rows = mode != "0";
+     s.check_rows = mode == "verify";
+-    let hits = std::env::var("AIOS_LAB_PAIR_HITS").unwrap_or_else(|_| "0".into());
+-    assert!(matches!(hits.as_str(), "0" | "1" | "verify"));
+-    s.pair_hits = hits != "0";
+-    s.verify_hits = hits == "verify";
+-    if std::env::var("AIOS_LAB_MOE_STATS").as_deref() == Ok("1") || s.check_rows || s.verify_hits {
++    if std::env::var("AIOS_LAB_MOE_STATS").as_deref() == Ok("1") || s.check_rows {
+         s.moe_parts = Some(Default::default());
+     }
+     let first_margin = std::env::var("AIOS_CPU_MTP_MARGIN").map_or(1.5, |s| {
+@@ -372,10 +368,6 @@ pub(super) fn execute(
+     }
+     if let Some(parts) = s.moe_parts {
+         for (stage, p) in ["pre", "gen"].into_iter().zip(parts) {
+-            println!(
+-                "hit_pair={wave} stage={stage} small={} vectors={} paired={} verified={} small_ms={:.6}",
+-                p.small_hits, p.small_vectors, p.paired_vectors, p.verified_vectors, p.small_ms
+-            );
+             println!(
+                 "moe={wave} stage={stage} layers={} hits={} cold={} singles={} parallel={} checked={} dense_ms={:.6} hit_ms={:.6} cold_ms={:.6} single_ms={:.6} read_ms={:.6}",
+                 p.layers, p.hits, p.cold, p.singles, p.parallel, p.checked,
+diff --git a/aios-inference-lab/src/host/qwen4/expert.rs b/aios-inference-lab/src/host/qwen4/expert.rs
+index e710a67..c6ef9b3 100644
+--- a/aios-inference-lab/src/host/qwen4/expert.rs
++++ b/aios-inference-lab/src/host/qwen4/expert.rs
+@@ -45,14 +45,6 @@ pub struct Expert {
+     down: Buffer,
+ }
+ impl Expert {
+-    pub(super) fn q8_projections(&self) -> (&[u8], &[u8], &[u8]) {
+-        assert!(self.guided.is_none() && self.residual.is_none());
+-        let gate = self.gate.slice();
+-        let down = self.down.slice();
+-        assert_eq!((gate.len(), down.len()), (GATE, DOWN));
+-        let (gate, up) = gate.split_at(GATE / 2);
+-        (gate, up, down)
+-    }
+     pub(super) fn tiled<const N: usize>(&self, x: [&[f32]; N], z: [&[f32]; N]) -> [Vec<f32>; N] {
+         assert!(self.guided.is_none() && !self.is_column());
+         let (g, d) = (self.gate.slice(), self.down.slice());
+diff --git a/tools/Build-Qwen4Dx.cmd b/tools/Build-Qwen4Dx.cmd
+index 56fa749..d081285 100644
+--- a/tools/Build-Qwen4Dx.cmd
++++ b/tools/Build-Qwen4Dx.cmd
+@@ -13,7 +13,6 @@ if /i "%~1"=="fence" set "OUT=output\35-lab-fence"
+ if /i "%~1"=="phase" set "OUT=output\35-lab-phase"
+ if /i "%~1"=="draft" set "OUT=output\35-lab-draft"
+ if /i "%~1"=="moe" set "OUT=output\35-lab-moe"
+-if /i "%~1"=="hits" set "OUT=output\35-lab-hits"
+ if not exist "%OUT%\release" mkdir "%OUT%\release" || goto :fail
+ if defined VSCMD_VER goto :compile
+   for /f "usebackq tokens=*" %%V in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%V"

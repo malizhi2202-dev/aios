@@ -1,0 +1,286 @@
+diff --git a/aios-inference-lab/src/host/qwen4/model.rs b/aios-inference-lab/src/host/qwen4/model.rs
+index debcd13..28a5b35 100644
+--- a/aios-inference-lab/src/host/qwen4/model.rs
++++ b/aios-inference-lab/src/host/qwen4/model.rs
+@@ -337,49 +337,8 @@ pub(super) struct MoeParts {
+     pub single_ms: f64,
+     pub read_ms: f64,
+ }
+-// Owned by one joint wave. The draft and common prefix deliberately do not
+-// share this clock. Each lap charges one non-overlapping interval in ns.
+-#[derive(Default)]
+-pub(super) struct CoreParts {
+-    last: Option<Instant>,
+-    calls: usize,
+-    rows: usize,
+-    snapshots: usize,
+-    ple: u64,
+-    mix_att: u64,
+-    mix_ffn: u64,
+-    lin_in: u64,
+-    lin_out: u64,
+-    prep: u64,
+-    state: u64,
+-    save: u64,
+-    full_in: u64,
+-    full_out: u64,
+-    kv: u64,
+-    pub(super) rollback: u64,
+-    head_dx: u64,
+-}
+-impl CoreParts {
+-    fn start(&mut self) {
+-        self.last = Some(Instant::now());
+-    }
+-    #[inline]
+-    fn lap(&mut self) -> u64 {
+-        let now = Instant::now();
+-        now.duration_since(self.last.replace(now).expect("unstarted core timer")).as_nanos() as u64
+-    }
+-    pub(super) fn report(&self, wave: usize, stage: &str) {
+-        println!(
+-            "core={wave} stage={stage} calls={} rows={} snapshots={} ple={} mix_att={} mix_ffn={} lin_in={} lin_out={} prep={} state={} save={} full_in={} full_out={} kv={} rollback={} head_dx={}",
+-            self.calls, self.rows, self.snapshots, self.ple, self.mix_att, self.mix_ffn,
+-            self.lin_in, self.lin_out, self.prep, self.state, self.save,
+-            self.full_in, self.full_out, self.kv, self.rollback, self.head_dx
+-        );
+-    }
+-}
+ #[derive(Default)]
+ pub struct Stats {
+-    pub(super) core: Option<Box<[CoreParts; 2]>>,
+     pub(super) pair_hits: bool,
+     pub(super) verify_hits: bool,
+     pub(super) moe_parts: Option<[MoeParts; 2]>,
+@@ -601,8 +560,7 @@ impl Layer<'_> {
+             x[i] += val[i] + y[i]
+         }
+     }
+-    fn delta(&mut self, st: &mut State, raw: V, z: &[f32], a: &[f32], b: &[f32],
+-             clock: Option<&mut CoreParts>) -> V {
++    fn delta(&mut self, st: &mut State, raw: V, z: &[f32], a: &[f32], b: &[f32]) -> V {
+         let mut qkv = conv(
+             &mut st.conv,
+             raw,
+@@ -636,9 +594,6 @@ impl Layer<'_> {
+         }
+         let rec_ptr = Ptr(st.rec.as_mut_ptr());
+         let out_ptr = Ptr(out.as_mut_ptr());
+-        if let Some(t) = clock {
+-            t.prep += t.lap();
+-        }
+         self.pool.scope(n_parts, |tid, _| {
+             let h0 = tid * chunk;
+             let h1 = (h0 + chunk).min(32);
+@@ -726,7 +681,6 @@ impl Layer<'_> {
+         x: &[V; N],
+         full: bool,
+         mut undo: Option<&mut [Undo]>,
+-        mut clock: Option<&mut CoreParts>,
+     ) -> [V; N] {
+         if full {
+             let t0 = prof_enabled().then(Instant::now);
+@@ -735,9 +689,6 @@ impl Layer<'_> {
+                 x,
+             );
+             let mut vs = v_arr.into_iter();
+-            if let Some(t) = clock.as_deref_mut() {
+-                t.full_in += t.lap();
+-            }
+             let out: [V; N] = std::array::from_fn(|i| {
+                 let state = if owners[i] == 0 {
+                     &mut *st
+@@ -746,13 +697,7 @@ impl Layer<'_> {
+                 };
+                 self.attention(state, &q[i], &k[i], vs.next().unwrap())
+             });
+-            if let Some(t) = clock.as_deref_mut() {
+-                t.kv += t.lap();
+-            }
+             let res = self.batch("self_attn.o_proj", &out);
+-            if let Some(t) = clock {
+-                t.full_out += t.lap();
+-            }
+             prof_add(&PROF.full_attn, t0);
+             res
+         } else {
+@@ -768,9 +713,6 @@ impl Layer<'_> {
+             );
+             let mut raw = raw_arr.into_iter();
+             prof_add(&PROF.lin_proj, t0);
+-            if let Some(t) = clock.as_deref_mut() {
+-                t.lin_in += t.lap();
+-            }
+             let out: [V; N] = std::array::from_fn(|i| {
+                 let base = others.len() + 1;
+                 let state = if owners[i] == 0 {
+@@ -798,25 +740,14 @@ impl Layer<'_> {
+                     });
+                     save.conv.clone_from(&state.conv);
+                     prof_add(&PROF.lin_undo, tu);
+-                    if let Some(t) = clock.as_deref_mut() {
+-                        t.save += t.lap();
+-                        t.snapshots += 1;
+-                    }
+                 }
+                 let td = prof_enabled().then(Instant::now);
+-                let y = self.delta(state, raw.next().unwrap(), &z[i], &a[i], &b[i],
+-                                   clock.as_deref_mut());
+-                if let Some(t) = clock.as_deref_mut() {
+-                    t.state += t.lap();
+-                }
++                let y = self.delta(state, raw.next().unwrap(), &z[i], &a[i], &b[i]);
+                 prof_add(&PROF.lin_delta, td);
+                 y
+             });
+             let t1 = prof_enabled().then(Instant::now);
+             let res = self.batch("linear_attn.out_proj", &out);
+-            if let Some(t) = clock {
+-                t.lin_out += t.lap();
+-            }
+             prof_add(&PROF.lin_proj, t1);
+             res
+         }
+@@ -1288,11 +1219,6 @@ impl Decoder {
+             _ => panic!("AIOS_LAB_Q8_LOOKAHEAD expects 0, 1 or 2"),
+         });
+         let mut x = ids.map(|s| self.w.embedding(*s.last().unwrap()).repeat(4));
+-        let phase = stats.after_first as usize;
+-        if let Some(parts) = &mut stats.core {
+-            parts[phase].calls += 1;
+-            parts[phase].rows += N;
+-        }
+         for (i, st) in states.iter_mut().enumerate() {
+             let primary = others.len() + 1;
+             let mut separate: Vec<_> = others.iter_mut().map(|lane| &mut lane[i]).collect();
+@@ -1307,9 +1233,6 @@ impl Decoder {
+                 prefix: format!("layers.{i}."),
+             };
+             if i == 1 {
+-                if let Some(parts) = &mut stats.core {
+-                    parts[phase].start();
+-                }
+                 let tp = prof_enabled().then(Instant::now);
+                 for j in 0..N {
+                     let state = if owners[j] == 0 {
+@@ -1325,9 +1248,6 @@ impl Decoder {
+                     layer.ple(state, &mut x[j], ids[j]);
+                 }
+                 prof_add(&PROF.ple, tp);
+-                if let Some(parts) = &mut stats.core {
+-                    parts[phase].ple += parts[phase].lap();
+-                }
+             }
+             let mut guesses: [Vec<usize>; N] = std::array::from_fn(|_| vec![]);
+             let use_mmap = self.w.experts[i][0].mmap.is_some()
+@@ -1368,16 +1288,9 @@ impl Decoder {
+                 }
+                 stats.dispatch_ms += now.elapsed().as_secs_f64() * 1000.;
+             }
+-            let mut clock = stats.core.as_mut().map(|parts| &mut parts[phase]);
+-            if let Some(t) = clock.as_deref_mut() {
+-                t.start();
+-            }
+             let tm1 = prof_enabled().then(Instant::now);
+             let (a, g) = layer.mix("attn_hyper_connection", &x, true);
+             prof_add(&PROF.mix, tm1);
+-            if let Some(t) = clock.as_deref_mut() {
+-                t.mix_att += t.lap();
+-            }
+             let y = layer.attend(
+                 st,
+                 &mut separate,
+@@ -1385,7 +1298,6 @@ impl Decoder {
+                 &a,
+                 i % 4 == 3,
+                 undo.as_deref_mut().map(|v| v[i].as_mut_slice()),
+-                clock.as_deref_mut(),
+             );
+             for j in 0..N {
+                 inject(&mut x[j], &y[j], &g[j]);
+@@ -1393,9 +1305,6 @@ impl Decoder {
+             let tm2 = prof_enabled().then(Instant::now);
+             let (a, g) = layer.mix("mlp_hyper_connection", &x, true);
+             prof_add(&PROF.mix, tm2);
+-            if let Some(t) = clock {
+-                t.mix_ffn += t.lap();
+-            }
+             let before = Instant::now();
+             let logits = layer.batch("mlp.gate", &a);
+             if stats.joint {
+@@ -1539,13 +1448,7 @@ impl Decoder {
+         let (h, _) = last.mix("hyper_connection_mixer", &x, false);
+         #[cfg(target_feature = "avx512vnni")]
+         if let Some(engine) = &mut self.dx {
+-            if let Some(parts) = &mut stats.core {
+-                parts[phase].start();
+-            }
+             let ids = engine.predict(&self.w.matrices["lm_head.weight"], &h);
+-            if let Some(parts) = &mut stats.core {
+-                parts[phase].head_dx += parts[phase].lap();
+-            }
+             stats.head_reused += N - 1;
+             stats.head_ms += start.elapsed().as_secs_f64() * 1000.;
+             return (ids, x);
+@@ -1594,7 +1497,7 @@ impl Decoder {
+         let mut x = [x];
+         layer.prefix = "mtp.layers.0.".into();
+         let (a, g) = layer.mix("attn_hyper_connection", &x, true);
+-        let [y] = layer.attend(state, &mut [], &[0], &a, true, None, None);
++        let [y] = layer.attend(state, &mut [], &[0], &a, true, None);
+         if !score {
+             return None;
+         }
+diff --git a/aios-inference-lab/src/host/qwen4/waves/joint.rs b/aios-inference-lab/src/host/qwen4/waves/joint.rs
+index 6b8a931..8101017 100644
+--- a/aios-inference-lab/src/host/qwen4/waves/joint.rs
++++ b/aios-inference-lab/src/host/qwen4/waves/joint.rs
+@@ -79,9 +79,6 @@ pub(super) fn execute(
+         ..Default::default()
+     };
+     let mut draft = Stats::default();
+-    if std::env::var("AIOS_LAB_CORE_STATS").as_deref() == Ok("1") {
+-        s.core = Some(Box::default());
+-    }
+     let mode = std::env::var("AIOS_LAB_COLD_ROWS").unwrap_or_else(|_| "0".into());
+     assert!(matches!(mode.as_str(), "0" | "1" | "verify"));
+     s.cold_rows = mode != "0";
+@@ -287,15 +284,11 @@ pub(super) fn execute(
+                 tokens[i],
+                 &tokens[n + offset..n + offset + count],
+             );
+-            let restore = (matched < count && s.core.is_some()).then(Instant::now);
+             for k in (matched..count).rev() {
+                 for (layer, st) in undo.iter_mut().zip(&mut v.state) {
+                     layer[offset + k].rollback(st)
+                 }
+             }
+-            if let (Some(t), Some(parts)) = (restore, &mut s.core) {
+-                parts[s.after_first as usize].rollback += t.elapsed().as_nanos() as u64;
+-            }
+             if matched > 0 {
+                 let replay = Instant::now();
+                 for k in 0..matched {
+@@ -377,10 +370,6 @@ pub(super) fn execute(
+             s.moe_ms-e, s.head_ms-h, s.draft_ms-a
+         );
+     }
+-    if let Some(parts) = s.core {
+-        parts[0].report(wave, "pre");
+-        parts[1].report(wave, "gen");
+-    }
+     if let Some(parts) = s.moe_parts {
+         for (stage, p) in ["pre", "gen"].into_iter().zip(parts) {
+             println!(
+diff --git a/tools/Build-Qwen4Dx.cmd b/tools/Build-Qwen4Dx.cmd
+index 1276fda..a807773 100644
+--- a/tools/Build-Qwen4Dx.cmd
++++ b/tools/Build-Qwen4Dx.cmd
+@@ -17,7 +17,6 @@ if /i "%~1"=="hits" set "OUT=output\35-lab-hits"
+ if /i "%~1"=="slots" set "OUT=output\35-lab-slots"
+ if /i "%~1"=="stage" set "OUT=output\35-lab-stage"
+ if /i "%~1"=="stage2" set "OUT=output\35-lab-stage2"
+-if /i "%~1"=="timing" set "OUT=output\35-lab-timing"
+ if not exist "%OUT%\release" mkdir "%OUT%\release" || goto :fail
+ if defined VSCMD_VER goto :compile
+   for /f "usebackq tokens=*" %%V in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%V"

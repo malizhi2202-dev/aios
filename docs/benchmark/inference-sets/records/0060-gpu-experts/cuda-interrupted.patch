@@ -1,0 +1,1016 @@
+diff --git a/aios-inference/src/host/q8.rs b/aios-inference/src/host/q8.rs
+index f6f1134..18eeb9a 100644
+--- a/aios-inference/src/host/q8.rs
++++ b/aios-inference/src/host/q8.rs
+@@ -242,2 +242,2 @@ struct ActQ8 {
+-pub(super) fn head_record(x: &[f32], dst: &mut Vec<u32>) {
+-    assert_eq!(x.len(), 2048);
++pub(super) fn stripe_record(x: &[f32], dst: &mut Vec<u32>) {
++    assert!(matches!(x.len(), 2048 | 512));
+diff --git a/aios-inference/src/host/qwen4/mod.rs b/aios-inference/src/host/qwen4/mod.rs
+index de88469..6d0a4e6 100644
+--- a/aios-inference/src/host/qwen4/mod.rs
++++ b/aios-inference/src/host/qwen4/mod.rs
+@@ -224,0 +225,6 @@ pub fn run(args: Vec<String>) {
++            let gpu_experts = std::env::var("AIOS_Q4_GPU_EXPERTS").unwrap_or_else(|_| "off".into());
++            if !matches!(gpu_experts.as_str(), "off" | "0") {
++                assert!(matches!(std::env::var("AIOS_Q4_GPU_HEAD").as_deref(), Ok("1" | "verify"))
++                    && decoder.w.mapped_experts() && residual.is_none(),
++                    "GPU experts require AIOS_Q4_GPU_HEAD=1 or verify, AIOS_Q4_MMAP=1 and no residuals");
++            }
+@@ -233 +239 @@ pub fn run(args: Vec<String>) {
+-                            &decoder.w.matrices["lm_head.weight"], mode == "verify"
++                            &decoder.w, mode == "verify", &gpu_experts
+diff --git a/aios-inference/src/host/qwen4/model.rs b/aios-inference/src/host/qwen4/model.rs
+index 3f5c80c..f25a391 100644
+--- a/aios-inference/src/host/qwen4/model.rs
++++ b/aios-inference/src/host/qwen4/model.rs
+@@ -1237,0 +1238,2 @@ impl Decoder {
++                    #[cfg(target_feature = "avx512vnni")]
++                    self.gpu_head.as_mut(),
+diff --git a/aios-inference/src/host/qwen4/model/schedule.rs b/aios-inference/src/host/qwen4/model/schedule.rs
+index 0d566f6..6029935 100644
+--- a/aios-inference/src/host/qwen4/model/schedule.rs
++++ b/aios-inference/src/host/qwen4/model/schedule.rs
+@@ -82,0 +83,2 @@ impl Layer<'_> {
++        #[cfg(target_feature = "avx512vnni")]
++        gpu: Option<&mut crate::host::gpu::qwen4_head::Head>,
+@@ -116,0 +119,11 @@ impl Layer<'_> {
++            #[cfg(target_feature = "avx512vnni")]
++            let projected = gpu.filter(|g| g.handles(layer)).map(|g| {
++                let values = g.experts(layer, x, &routes, g_all, d_all, silu)
++                    .expect("CUDA expert projection");
++                (values, g.verify)
++            });
++            #[cfg(target_feature = "avx512vnni")]
++            let cpu_needed = projected.as_ref().is_none_or(|(_, verify)| *verify);
++            #[cfg(not(target_feature = "avx512vnni"))]
++            let cpu_needed = true;
++            if cpu_needed {
+@@ -146,0 +160,19 @@ impl Layer<'_> {
++            }
++            #[cfg(target_feature = "avx512vnni")]
++            if let Some((vectors, verify)) = projected {
++                for (idx, v) in vectors.chunks_exact(2048).enumerate() {
++                    let row = idx / 8;
++                    let rank = idx % 8;
++                    if verify {
++                        let original = inputs.values[row][rank].get().unwrap();
++                        assert_eq!(original.len(), v.len());
++                        for (a, b) in v.iter().zip(original) {
++                            assert_eq!(a.to_bits(), b.to_bits(), "expert mismatch layer={layer} row={row} rank={rank}");
++                        }
++                    }
++                    for (a, b) in out[row].iter_mut().zip(v) {
++                        *a += b * scores[row][rank];
++                    }
++                }
++                return out;
++            }
+diff --git a/aios-inference/src/host/qwen4_head.cu b/aios-inference/src/host/qwen4_head.cu
+index ddf54c5..b0d69b2 100644
+--- a/aios-inference/src/host/qwen4_head.cu
++++ b/aios-inference/src/host/qwen4_head.cu
+@@ -4,4 +4,3 @@
+-extern "C" __global__ void stripe_head(const unsigned *weights, const unsigned *input,
+-                                      float *scores) {
+-    const unsigned idx = blockIdx.x * blockDim.x + threadIdx.x;
+-    const unsigned row = idx % 248320;
++template<unsigned blocks>
++__device__ __forceinline__ float dot_row(const unsigned *weights, const unsigned *x,
++                                         unsigned row) {
+@@ -9,3 +8,2 @@ extern "C" __global__ void stripe_head(const unsigned *weights, const unsigned *
+-    const unsigned *x = input + (idx / 248320) * 640;
+-    const float *scale = reinterpret_cast<const float *>(x + 512);
+-    const unsigned *group = weights + (row / 16) * 64 * 72;
++    const float *scale = reinterpret_cast<const float *>(x + blocks * 8);
++    const unsigned *group = weights + (row / 16) * blocks * 72;
+@@ -14 +12 @@ extern "C" __global__ void stripe_head(const unsigned *weights, const unsigned *
+-    for (unsigned b = 0; b < 64; ++b) {
++    for (unsigned b = 0; b < blocks; ++b) {
+@@ -28 +26 @@ extern "C" __global__ void stripe_head(const unsigned *weights, const unsigned *
+-        float corrected = __fsub_rn(prod, __fmul_rn(scale[64 + b], 0.0625f));
++        float corrected = __fsub_rn(prod, __fmul_rn(scale[blocks + b], 0.0625f));
+@@ -31 +29,25 @@ extern "C" __global__ void stripe_head(const unsigned *weights, const unsigned *
+-    scores[idx] = total;
++    return total;
++}
++
++extern "C" __global__ void stripe_head(const unsigned *weights, const unsigned *input,
++                                      float *scores) {
++    const unsigned idx = blockIdx.x * blockDim.x + threadIdx.x;
++    scores[idx] = dot_row<64>(weights, input + (idx / 248320) * 640, idx % 248320);
++}
++
++// One record per (position, router rank). Host prepends the selected
++// weight slot to each quantized activation, allowing duplicate routes.
++extern "C" __global__ void expert_gate(const unsigned *weights, const unsigned *input,
++                                      float *scores) {
++    const unsigned idx = blockIdx.x * blockDim.x + threadIdx.x;
++    const unsigned *record = input + (idx / 1024) * 641;
++    scores[idx] = dot_row<64>(weights + record[0] * (1024 * 64 * 18 / 4),
++                              record + 1, idx % 1024);
++}
++
++extern "C" __global__ void expert_down(const unsigned *weights, const unsigned *input,
++                                      float *scores) {
++    const unsigned idx = blockIdx.x * blockDim.x + threadIdx.x;
++    const unsigned *record = input + (idx / 2048) * 161;
++    scores[idx] = dot_row<16>(weights + record[0] * (2048 * 16 * 18 / 4),
++                              record + 1, idx % 2048);
+diff --git a/aios-inference/src/host/qwen4_head.ptx b/aios-inference/src/host/qwen4_head.ptx
+index c9ce8d0..5bee8be 100644
+--- a/aios-inference/src/host/qwen4_head.ptx
++++ b/aios-inference/src/host/qwen4_head.ptx
+@@ -41,7 +41,7 @@
+-	mul.lo.s32 	%r17, %r16, 248320;
+-	sub.s32 	%r18, %r1, %r17;
+-	and.b32  	%r19, %r18, 15;
+-	mul.lo.s32 	%r20, %r16, 640;
+-	shr.u32 	%r21, %r18, 4;
+-	cvt.u64.u32 	%rd2, %r19;
+-	and.b32  	%r22, %r18, 7;
++	mul.lo.s32 	%r17, %r16, 640;
++	mul.lo.s32 	%r18, %r16, 248320;
++	sub.s32 	%r19, %r1, %r18;
++	and.b32  	%r20, %r19, 15;
++	shr.u32 	%r21, %r19, 4;
++	cvt.u64.u32 	%rd2, %r20;
++	and.b32  	%r22, %r19, 7;
+@@ -49 +49 @@
+-	shr.u32 	%r24, %r19, 1;
++	shr.u32 	%r24, %r20, 1;
+@@ -54 +54 @@
+-	mul.wide.u32 	%rd16, %r20, 4;
++	mul.wide.u32 	%rd16, %r17, 4;
+@@ -371,0 +372,697 @@ $L__BB0_1:
++	// .globl	expert_gate
++.visible .entry expert_gate(
++	.param .u64 expert_gate_param_0,
++	.param .u64 expert_gate_param_1,
++	.param .u64 expert_gate_param_2
++)
++{
++	.reg .pred 	%p<2>;
++	.reg .b16 	%rs<5>;
++	.reg .f32 	%f<37>;
++	.reg .b32 	%r<213>;
++	.reg .b64 	%rd<39>;
++
++
++	ld.param.u64 	%rd14, [expert_gate_param_0];
++	ld.param.u64 	%rd15, [expert_gate_param_1];
++	ld.param.u64 	%rd13, [expert_gate_param_2];
++	cvta.to.global.u64 	%rd16, %rd14;
++	mov.u32 	%r6, %ntid.x;
++	mov.u32 	%r7, %ctaid.x;
++	mov.u32 	%r8, %tid.x;
++	mad.lo.s32 	%r1, %r7, %r6, %r8;
++	shr.u32 	%r9, %r1, 10;
++	mul.lo.s32 	%r10, %r9, 641;
++	cvta.to.global.u64 	%rd17, %rd15;
++	mul.wide.u32 	%rd18, %r10, 4;
++	add.s64 	%rd19, %rd17, %rd18;
++	ld.global.u32 	%r11, [%rd19];
++	mul.lo.s32 	%r12, %r11, 294912;
++	cvt.u64.u32 	%rd20, %r12;
++	and.b32  	%r13, %r1, 8;
++	and.b32  	%r14, %r1, 7;
++	shr.u32 	%r2, %r13, 1;
++	or.b32  	%r15, %r14, %r12;
++	or.b32  	%r16, %r15, 64;
++	add.s64 	%rd38, %rd19, 2320;
++	shr.u32 	%r17, %r1, 4;
++	and.b32  	%r18, %r17, 63;
++	mul.wide.u32 	%rd21, %r18, 4608;
++	add.s64 	%rd22, %rd21, %rd20;
++	shl.b64 	%rd23, %rd22, 2;
++	add.s64 	%rd24, %rd16, %rd23;
++	shl.b32 	%r19, %r1, 1;
++	cvt.u64.u32 	%rd25, %r19;
++	and.b64  	%rd26, %rd25, 30;
++	add.s64 	%rd27, %rd24, %rd26;
++	add.s64 	%rd37, %rd27, 576;
++	add.s64 	%rd36, %rd19, 64;
++	cvt.u64.u32 	%rd28, %r16;
++	add.s64 	%rd29, %rd28, %rd21;
++	shl.b64 	%rd30, %rd29, 2;
++	add.s64 	%rd31, %rd16, %rd30;
++	add.s64 	%rd35, %rd31, 352;
++	mov.f32 	%f36, 0f00000000;
++	mov.u32 	%r5, 0;
++	mov.u32 	%r212, %r5;
++
++$L__BB1_1:
++	.pragma "nounroll";
++	ld.global.u16 	%rs1, [%rd37+-576];
++	// begin inline asm
++	cvt.f32.f16 %f4,%rs1;
++	// end inline asm
++	ld.global.u32 	%r148, [%rd35+-576];
++	shr.u32 	%r149, %r148, %r2;
++	and.b32  	%r21, %r149, 252645135;
++	ld.global.u32 	%r22, [%rd36+-60];
++	mov.u32 	%r24, %r5;
++	// begin inline asm
++	dp4a.s32.s32 %r24,%r21,%r22,%r24;
++	// end inline asm
++	ld.global.u32 	%r150, [%rd35+-544];
++	shr.u32 	%r151, %r150, %r2;
++	and.b32  	%r25, %r151, 252645135;
++	ld.global.u32 	%r26, [%rd36+-56];
++	// begin inline asm
++	dp4a.s32.s32 %r24,%r25,%r26,%r24;
++	// end inline asm
++	ld.global.u32 	%r152, [%rd35+-512];
++	shr.u32 	%r153, %r152, %r2;
++	and.b32  	%r29, %r153, 252645135;
++	ld.global.u32 	%r30, [%rd36+-52];
++	// begin inline asm
++	dp4a.s32.s32 %r24,%r29,%r30,%r24;
++	// end inline asm
++	ld.global.u32 	%r154, [%rd35+-480];
++	shr.u32 	%r155, %r154, %r2;
++	and.b32  	%r33, %r155, 252645135;
++	ld.global.u32 	%r34, [%rd36+-48];
++	// begin inline asm
++	dp4a.s32.s32 %r24,%r33,%r34,%r24;
++	// end inline asm
++	ld.global.u32 	%r156, [%rd35+-448];
++	shr.u32 	%r157, %r156, %r2;
++	and.b32  	%r37, %r157, 252645135;
++	ld.global.u32 	%r38, [%rd36+-44];
++	// begin inline asm
++	dp4a.s32.s32 %r24,%r37,%r38,%r24;
++	// end inline asm
++	ld.global.u32 	%r158, [%rd35+-416];
++	shr.u32 	%r159, %r158, %r2;
++	and.b32  	%r41, %r159, 252645135;
++	ld.global.u32 	%r42, [%rd36+-40];
++	// begin inline asm
++	dp4a.s32.s32 %r24,%r41,%r42,%r24;
++	// end inline asm
++	ld.global.u32 	%r160, [%rd35+-384];
++	shr.u32 	%r161, %r160, %r2;
++	and.b32  	%r45, %r161, 252645135;
++	ld.global.u32 	%r46, [%rd36+-36];
++	// begin inline asm
++	dp4a.s32.s32 %r24,%r45,%r46,%r24;
++	// end inline asm
++	ld.global.u32 	%r162, [%rd35+-352];
++	shr.u32 	%r163, %r162, %r2;
++	and.b32  	%r49, %r163, 252645135;
++	ld.global.u32 	%r50, [%rd36+-32];
++	// begin inline asm
++	dp4a.s32.s32 %r24,%r49,%r50,%r24;
++	// end inline asm
++	cvt.rn.f32.s32 	%f8, %r24;
++	ld.global.f32 	%f9, [%rd38+-268];
++	mul.rn.f32 	%f10, %f8, %f9;
++	ld.global.f32 	%f11, [%rd38+-12];
++	mov.f32 	%f12, 0f3D800000;
++	mul.rn.f32 	%f13, %f11, %f12;
++	sub.rn.f32 	%f14, %f10, %f13;
++	fma.rn.f32 	%f15, %f14, %f4, %f36;
++	ld.global.u16 	%rs2, [%rd37+-288];
++	// begin inline asm
++	cvt.f32.f16 %f5,%rs2;
++	// end inline asm
++	ld.global.u32 	%r164, [%rd35+-288];
++	shr.u32 	%r165, %r164, %r2;
++	and.b32  	%r53, %r165, 252645135;
++	ld.global.u32 	%r54, [%rd36+-28];
++	mov.u32 	%r56, %r5;
++	// begin inline asm
++	dp4a.s32.s32 %r56,%r53,%r54,%r56;
++	// end inline asm
++	ld.global.u32 	%r166, [%rd35+-256];
++	shr.u32 	%r167, %r166, %r2;
++	and.b32  	%r57, %r167, 252645135;
++	ld.global.u32 	%r58, [%rd36+-24];
++	// begin inline asm
++	dp4a.s32.s32 %r56,%r57,%r58,%r56;
++	// end inline asm
++	ld.global.u32 	%r168, [%rd35+-224];
++	shr.u32 	%r169, %r168, %r2;
++	and.b32  	%r61, %r169, 252645135;
++	ld.global.u32 	%r62, [%rd36+-20];
++	// begin inline asm
++	dp4a.s32.s32 %r56,%r61,%r62,%r56;
++	// end inline asm
++	ld.global.u32 	%r170, [%rd35+-192];
++	shr.u32 	%r171, %r170, %r2;
++	and.b32  	%r65, %r171, 252645135;
++	ld.global.u32 	%r66, [%rd36+-16];
++	// begin inline asm
++	dp4a.s32.s32 %r56,%r65,%r66,%r56;
++	// end inline asm
++	ld.global.u32 	%r172, [%rd35+-160];
++	shr.u32 	%r173, %r172, %r2;
++	and.b32  	%r69, %r173, 252645135;
++	ld.global.u32 	%r70, [%rd36+-12];
++	// begin inline asm
++	dp4a.s32.s32 %r56,%r69,%r70,%r56;
++	// end inline asm
++	ld.global.u32 	%r174, [%rd35+-128];
++	shr.u32 	%r175, %r174, %r2;
++	and.b32  	%r73, %r175, 252645135;
++	ld.global.u32 	%r74, [%rd36+-8];
++	// begin inline asm
++	dp4a.s32.s32 %r56,%r73,%r74,%r56;
++	// end inline asm
++	ld.global.u32 	%r176, [%rd35+-96];
++	shr.u32 	%r177, %r176, %r2;
++	and.b32  	%r77, %r177, 252645135;
++	ld.global.u32 	%r78, [%rd36+-4];
++	// begin inline asm
++	dp4a.s32.s32 %r56,%r77,%r78,%r56;
++	// end inline asm
++	ld.global.u32 	%r178, [%rd35+-64];
++	shr.u32 	%r179, %r178, %r2;
++	and.b32  	%r81, %r179, 252645135;
++	ld.global.u32 	%r82, [%rd36];
++	// begin inline asm
++	dp4a.s32.s32 %r56,%r81,%r82,%r56;
++	// end inline asm
++	cvt.rn.f32.s32 	%f16, %r56;
++	ld.global.f32 	%f17, [%rd38+-264];
++	mul.rn.f32 	%f18, %f16, %f17;
++	ld.global.f32 	%f19, [%rd38+-8];
++	mul.rn.f32 	%f20, %f19, %f12;
++	sub.rn.f32 	%f21, %f18, %f20;
++	fma.rn.f32 	%f22, %f21, %f5, %f15;
++	ld.global.u16 	%rs3, [%rd37];
++	// begin inline asm
++	cvt.f32.f16 %f6,%rs3;
++	// end inline asm
++	ld.global.u32 	%r180, [%rd35];
++	shr.u32 	%r181, %r180, %r2;
++	and.b32  	%r85, %r181, 252645135;
++	ld.global.u32 	%r86, [%rd36+4];
++	mov.u32 	%r88, %r5;
++	// begin inline asm
++	dp4a.s32.s32 %r88,%r85,%r86,%r88;
++	// end inline asm
++	ld.global.u32 	%r182, [%rd35+32];
++	shr.u32 	%r183, %r182, %r2;
++	and.b32  	%r89, %r183, 252645135;
++	ld.global.u32 	%r90, [%rd36+8];
++	// begin inline asm
++	dp4a.s32.s32 %r88,%r89,%r90,%r88;
++	// end inline asm
++	ld.global.u32 	%r184, [%rd35+64];
++	shr.u32 	%r185, %r184, %r2;
++	and.b32  	%r93, %r185, 252645135;
++	ld.global.u32 	%r94, [%rd36+12];
++	// begin inline asm
++	dp4a.s32.s32 %r88,%r93,%r94,%r88;
++	// end inline asm
++	ld.global.u32 	%r186, [%rd35+96];
++	shr.u32 	%r187, %r186, %r2;
++	and.b32  	%r97, %r187, 252645135;
++	ld.global.u32 	%r98, [%rd36+16];
++	// begin inline asm
++	dp4a.s32.s32 %r88,%r97,%r98,%r88;
++	// end inline asm
++	ld.global.u32 	%r188, [%rd35+128];
++	shr.u32 	%r189, %r188, %r2;
++	and.b32  	%r101, %r189, 252645135;
++	ld.global.u32 	%r102, [%rd36+20];
++	// begin inline asm
++	dp4a.s32.s32 %r88,%r101,%r102,%r88;
++	// end inline asm
++	ld.global.u32 	%r190, [%rd35+160];
++	shr.u32 	%r191, %r190, %r2;
++	and.b32  	%r105, %r191, 252645135;
++	ld.global.u32 	%r106, [%rd36+24];
++	// begin inline asm
++	dp4a.s32.s32 %r88,%r105,%r106,%r88;
++	// end inline asm
++	ld.global.u32 	%r192, [%rd35+192];
++	shr.u32 	%r193, %r192, %r2;
++	and.b32  	%r109, %r193, 252645135;
++	ld.global.u32 	%r110, [%rd36+28];
++	// begin inline asm
++	dp4a.s32.s32 %r88,%r109,%r110,%r88;
++	// end inline asm
++	ld.global.u32 	%r194, [%rd35+224];
++	shr.u32 	%r195, %r194, %r2;
++	and.b32  	%r113, %r195, 252645135;
++	ld.global.u32 	%r114, [%rd36+32];
++	// begin inline asm
++	dp4a.s32.s32 %r88,%r113,%r114,%r88;
++	// end inline asm
++	cvt.rn.f32.s32 	%f23, %r88;
++	ld.global.f32 	%f24, [%rd38+-260];
++	mul.rn.f32 	%f25, %f23, %f24;
++	ld.global.f32 	%f26, [%rd38+-4];
++	mul.rn.f32 	%f27, %f26, %f12;
++	sub.rn.f32 	%f28, %f25, %f27;
++	fma.rn.f32 	%f29, %f28, %f6, %f22;
++	ld.global.u16 	%rs4, [%rd37+288];
++	// begin inline asm
++	cvt.f32.f16 %f7,%rs4;
++	// end inline asm
++	ld.global.u32 	%r196, [%rd35+288];
++	shr.u32 	%r197, %r196, %r2;
++	and.b32  	%r117, %r197, 252645135;
++	ld.global.u32 	%r118, [%rd36+36];
++	mov.u32 	%r120, %r5;
++	// begin inline asm
++	dp4a.s32.s32 %r120,%r117,%r118,%r120;
++	// end inline asm
++	ld.global.u32 	%r198, [%rd35+320];
++	shr.u32 	%r199, %r198, %r2;
++	and.b32  	%r121, %r199, 252645135;
++	ld.global.u32 	%r122, [%rd36+40];
++	// begin inline asm
++	dp4a.s32.s32 %r120,%r121,%r122,%r120;
++	// end inline asm
++	ld.global.u32 	%r200, [%rd35+352];
++	shr.u32 	%r201, %r200, %r2;
++	and.b32  	%r125, %r201, 252645135;
++	ld.global.u32 	%r126, [%rd36+44];
++	// begin inline asm
++	dp4a.s32.s32 %r120,%r125,%r126,%r120;
++	// end inline asm
++	ld.global.u32 	%r202, [%rd35+384];
++	shr.u32 	%r203, %r202, %r2;
++	and.b32  	%r129, %r203, 252645135;
++	ld.global.u32 	%r130, [%rd36+48];
++	// begin inline asm
++	dp4a.s32.s32 %r120,%r129,%r130,%r120;
++	// end inline asm
++	ld.global.u32 	%r204, [%rd35+416];
++	shr.u32 	%r205, %r204, %r2;
++	and.b32  	%r133, %r205, 252645135;
++	ld.global.u32 	%r134, [%rd36+52];
++	// begin inline asm
++	dp4a.s32.s32 %r120,%r133,%r134,%r120;
++	// end inline asm
++	ld.global.u32 	%r206, [%rd35+448];
++	shr.u32 	%r207, %r206, %r2;
++	and.b32  	%r137, %r207, 252645135;
++	ld.global.u32 	%r138, [%rd36+56];
++	// begin inline asm
++	dp4a.s32.s32 %r120,%r137,%r138,%r120;
++	// end inline asm
++	ld.global.u32 	%r208, [%rd35+480];
++	shr.u32 	%r209, %r208, %r2;
++	and.b32  	%r141, %r209, 252645135;
++	ld.global.u32 	%r142, [%rd36+60];
++	// begin inline asm
++	dp4a.s32.s32 %r120,%r141,%r142,%r120;
++	// end inline asm
++	ld.global.u32 	%r210, [%rd35+512];
++	shr.u32 	%r211, %r210, %r2;
++	and.b32  	%r145, %r211, 252645135;
++	ld.global.u32 	%r146, [%rd36+64];
++	// begin inline asm
++	dp4a.s32.s32 %r120,%r145,%r146,%r120;
++	// end inline asm
++	cvt.rn.f32.s32 	%f30, %r120;
++	ld.global.f32 	%f31, [%rd38+-256];
++	mul.rn.f32 	%f32, %f30, %f31;
++	ld.global.f32 	%f33, [%rd38];
++	mul.rn.f32 	%f34, %f33, %f12;
++	sub.rn.f32 	%f35, %f32, %f34;
++	fma.rn.f32 	%f36, %f35, %f7, %f29;
++	add.s64 	%rd38, %rd38, 16;
++	add.s64 	%rd37, %rd37, 1152;
++	add.s64 	%rd36, %rd36, 128;
++	add.s64 	%rd35, %rd35, 1152;
++	add.s32 	%r212, %r212, 4;
++	setp.ne.s32 	%p1, %r212, 64;
++	@%p1 bra 	$L__BB1_1;
++
++	cvta.to.global.u64 	%rd32, %rd13;
++	mul.wide.u32 	%rd33, %r1, 4;
++	add.s64 	%rd34, %rd32, %rd33;
++	st.global.f32 	[%rd34], %f36;
++	ret;
++
++}
++	// .globl	expert_down
++.visible .entry expert_down(
++	.param .u64 expert_down_param_0,
++	.param .u64 expert_down_param_1,
++	.param .u64 expert_down_param_2
++)
++{
++	.reg .pred 	%p<2>;
++	.reg .b16 	%rs<8>;
++	.reg .f32 	%f<37>;
++	.reg .b32 	%r<211>;
++	.reg .b64 	%rd<40>;
++
++
++	ld.param.u64 	%rd14, [expert_down_param_0];
++	ld.param.u64 	%rd15, [expert_down_param_1];
++	ld.param.u64 	%rd13, [expert_down_param_2];
++	cvta.to.global.u64 	%rd16, %rd14;
++	mov.u32 	%r6, %ntid.x;
++	mov.u32 	%r7, %ctaid.x;
++	mov.u32 	%r8, %tid.x;
++	mad.lo.s32 	%r1, %r7, %r6, %r8;
++	shr.u32 	%r9, %r1, 11;
++	mul.lo.s32 	%r10, %r9, 161;
++	cvta.to.global.u64 	%rd17, %rd15;
++	mul.wide.u32 	%rd18, %r10, 4;
++	add.s64 	%rd19, %rd17, %rd18;
++	ld.global.u32 	%r11, [%rd19];
++	mul.lo.s32 	%r12, %r11, 147456;
++	cvt.u64.u32 	%rd20, %r12;
++	and.b32  	%r13, %r1, 8;
++	and.b32  	%r14, %r1, 7;
++	shr.u32 	%r2, %r13, 1;
++	or.b32  	%r15, %r14, 64;
++	cvt.u64.u32 	%rd21, %r15;
++	add.s64 	%rd39, %rd19, 592;
++	cvt.u16.u32 	%rs1, %r1;
++	shr.u16 	%rs2, %rs1, 4;
++	and.b16  	%rs3, %rs2, 127;
++	mul.wide.u16 	%r16, %rs3, 1152;
++	cvt.u64.u32 	%rd22, %r16;
++	add.s64 	%rd23, %rd20, %rd22;
++	shl.b64 	%rd24, %rd23, 2;
++	add.s64 	%rd25, %rd16, %rd24;
++	shl.b32 	%r17, %r1, 1;
++	cvt.u64.u32 	%rd26, %r17;
++	and.b64  	%rd27, %rd26, 30;
++	add.s64 	%rd28, %rd25, %rd27;
++	add.s64 	%rd38, %rd28, 576;
++	add.s64 	%rd37, %rd19, 64;
++	add.s64 	%rd29, %rd21, %rd22;
++	add.s64 	%rd30, %rd29, %rd20;
++	shl.b64 	%rd31, %rd30, 2;
++	add.s64 	%rd32, %rd16, %rd31;
++	add.s64 	%rd36, %rd32, 352;
++	mov.f32 	%f36, 0f00000000;
++	mov.u32 	%r5, 0;
++	mov.u32 	%r210, %r5;
++
++$L__BB2_1:
++	.pragma "nounroll";
++	ld.global.u16 	%rs4, [%rd38+-576];
++	// begin inline asm
++	cvt.f32.f16 %f4,%rs4;
++	// end inline asm
++	ld.global.u32 	%r146, [%rd36+-576];
++	shr.u32 	%r147, %r146, %r2;
++	and.b32  	%r19, %r147, 252645135;
++	ld.global.u32 	%r20, [%rd37+-60];
++	mov.u32 	%r22, %r5;
++	// begin inline asm
++	dp4a.s32.s32 %r22,%r19,%r20,%r22;
++	// end inline asm
++	ld.global.u32 	%r148, [%rd36+-544];
++	shr.u32 	%r149, %r148, %r2;
++	and.b32  	%r23, %r149, 252645135;
++	ld.global.u32 	%r24, [%rd37+-56];
++	// begin inline asm
++	dp4a.s32.s32 %r22,%r23,%r24,%r22;
++	// end inline asm
++	ld.global.u32 	%r150, [%rd36+-512];
++	shr.u32 	%r151, %r150, %r2;
++	and.b32  	%r27, %r151, 252645135;
++	ld.global.u32 	%r28, [%rd37+-52];
++	// begin inline asm
++	dp4a.s32.s32 %r22,%r27,%r28,%r22;
++	// end inline asm
++	ld.global.u32 	%r152, [%rd36+-480];
++	shr.u32 	%r153, %r152, %r2;
++	and.b32  	%r31, %r153, 252645135;
++	ld.global.u32 	%r32, [%rd37+-48];
++	// begin inline asm
++	dp4a.s32.s32 %r22,%r31,%r32,%r22;
++	// end inline asm
++	ld.global.u32 	%r154, [%rd36+-448];
++	shr.u32 	%r155, %r154, %r2;
++	and.b32  	%r35, %r155, 252645135;
++	ld.global.u32 	%r36, [%rd37+-44];
++	// begin inline asm
++	dp4a.s32.s32 %r22,%r35,%r36,%r22;
++	// end inline asm
++	ld.global.u32 	%r156, [%rd36+-416];
++	shr.u32 	%r157, %r156, %r2;
++	and.b32  	%r39, %r157, 252645135;
++	ld.global.u32 	%r40, [%rd37+-40];
++	// begin inline asm
++	dp4a.s32.s32 %r22,%r39,%r40,%r22;
++	// end inline asm
++	ld.global.u32 	%r158, [%rd36+-384];
++	shr.u32 	%r159, %r158, %r2;
++	and.b32  	%r43, %r159, 252645135;
++	ld.global.u32 	%r44, [%rd37+-36];
++	// begin inline asm
++	dp4a.s32.s32 %r22,%r43,%r44,%r22;
++	// end inline asm
++	ld.global.u32 	%r160, [%rd36+-352];
++	shr.u32 	%r161, %r160, %r2;
++	and.b32  	%r47, %r161, 252645135;
++	ld.global.u32 	%r48, [%rd37+-32];
++	// begin inline asm
++	dp4a.s32.s32 %r22,%r47,%r48,%r22;
++	// end inline asm
++	cvt.rn.f32.s32 	%f8, %r22;
++	ld.global.f32 	%f9, [%rd39+-76];
++	mul.rn.f32 	%f10, %f8, %f9;
++	ld.global.f32 	%f11, [%rd39+-12];
++	mov.f32 	%f12, 0f3D800000;
++	mul.rn.f32 	%f13, %f11, %f12;
++	sub.rn.f32 	%f14, %f10, %f13;
++	fma.rn.f32 	%f15, %f14, %f4, %f36;
++	ld.global.u16 	%rs5, [%rd38+-288];
++	// begin inline asm
++	cvt.f32.f16 %f5,%rs5;
++	// end inline asm
++	ld.global.u32 	%r162, [%rd36+-288];
++	shr.u32 	%r163, %r162, %r2;
++	and.b32  	%r51, %r163, 252645135;
++	ld.global.u32 	%r52, [%rd37+-28];
++	mov.u32 	%r54, %r5;
++	// begin inline asm
++	dp4a.s32.s32 %r54,%r51,%r52,%r54;
++	// end inline asm
++	ld.global.u32 	%r164, [%rd36+-256];
++	shr.u32 	%r165, %r164, %r2;
++	and.b32  	%r55, %r165, 252645135;
++	ld.global.u32 	%r56, [%rd37+-24];
++	// begin inline asm
++	dp4a.s32.s32 %r54,%r55,%r56,%r54;
++	// end inline asm
++	ld.global.u32 	%r166, [%rd36+-224];
++	shr.u32 	%r167, %r166, %r2;
++	and.b32  	%r59, %r167, 252645135;
++	ld.global.u32 	%r60, [%rd37+-20];
++	// begin inline asm
++	dp4a.s32.s32 %r54,%r59,%r60,%r54;
++	// end inline asm
++	ld.global.u32 	%r168, [%rd36+-192];
++	shr.u32 	%r169, %r168, %r2;
++	and.b32  	%r63, %r169, 252645135;
++	ld.global.u32 	%r64, [%rd37+-16];
++	// begin inline asm
++	dp4a.s32.s32 %r54,%r63,%r64,%r54;
++	// end inline asm
++	ld.global.u32 	%r170, [%rd36+-160];
++	shr.u32 	%r171, %r170, %r2;
++	and.b32  	%r67, %r171, 252645135;
++	ld.global.u32 	%r68, [%rd37+-12];
++	// begin inline asm
++	dp4a.s32.s32 %r54,%r67,%r68,%r54;
++	// end inline asm
++	ld.global.u32 	%r172, [%rd36+-128];
++	shr.u32 	%r173, %r172, %r2;
++	and.b32  	%r71, %r173, 252645135;
++	ld.global.u32 	%r72, [%rd37+-8];
++	// begin inline asm
++	dp4a.s32.s32 %r54,%r71,%r72,%r54;
++	// end inline asm
++	ld.global.u32 	%r174, [%rd36+-96];
++	shr.u32 	%r175, %r174, %r2;
++	and.b32  	%r75, %r175, 252645135;
++	ld.global.u32 	%r76, [%rd37+-4];
++	// begin inline asm
++	dp4a.s32.s32 %r54,%r75,%r76,%r54;
++	// end inline asm
++	ld.global.u32 	%r176, [%rd36+-64];
++	shr.u32 	%r177, %r176, %r2;
++	and.b32  	%r79, %r177, 252645135;
++	ld.global.u32 	%r80, [%rd37];
++	// begin inline asm
++	dp4a.s32.s32 %r54,%r79,%r80,%r54;
++	// end inline asm
++	cvt.rn.f32.s32 	%f16, %r54;
++	ld.global.f32 	%f17, [%rd39+-72];
++	mul.rn.f32 	%f18, %f16, %f17;
++	ld.global.f32 	%f19, [%rd39+-8];
++	mul.rn.f32 	%f20, %f19, %f12;
++	sub.rn.f32 	%f21, %f18, %f20;
++	fma.rn.f32 	%f22, %f21, %f5, %f15;
++	ld.global.u16 	%rs6, [%rd38];
++	// begin inline asm
++	cvt.f32.f16 %f6,%rs6;
++	// end inline asm
++	ld.global.u32 	%r178, [%rd36];
++	shr.u32 	%r179, %r178, %r2;
++	and.b32  	%r83, %r179, 252645135;
++	ld.global.u32 	%r84, [%rd37+4];
++	mov.u32 	%r86, %r5;
++	// begin inline asm
++	dp4a.s32.s32 %r86,%r83,%r84,%r86;
++	// end inline asm
++	ld.global.u32 	%r180, [%rd36+32];
++	shr.u32 	%r181, %r180, %r2;
++	and.b32  	%r87, %r181, 252645135;
++	ld.global.u32 	%r88, [%rd37+8];
++	// begin inline asm
++	dp4a.s32.s32 %r86,%r87,%r88,%r86;
++	// end inline asm
++	ld.global.u32 	%r182, [%rd36+64];
++	shr.u32 	%r183, %r182, %r2;
++	and.b32  	%r91, %r183, 252645135;
++	ld.global.u32 	%r92, [%rd37+12];
++	// begin inline asm
++	dp4a.s32.s32 %r86,%r91,%r92,%r86;
++	// end inline asm
++	ld.global.u32 	%r184, [%rd36+96];
++	shr.u32 	%r185, %r184, %r2;
++	and.b32  	%r95, %r185, 252645135;
++	ld.global.u32 	%r96, [%rd37+16];
++	// begin inline asm
++	dp4a.s32.s32 %r86,%r95,%r96,%r86;
++	// end inline asm
++	ld.global.u32 	%r186, [%rd36+128];
++	shr.u32 	%r187, %r186, %r2;
++	and.b32  	%r99, %r187, 252645135;
++	ld.global.u32 	%r100, [%rd37+20];
++	// begin inline asm
++	dp4a.s32.s32 %r86,%r99,%r100,%r86;
++	// end inline asm
++	ld.global.u32 	%r188, [%rd36+160];
++	shr.u32 	%r189, %r188, %r2;
++	and.b32  	%r103, %r189, 252645135;
++	ld.global.u32 	%r104, [%rd37+24];
++	// begin inline asm
++	dp4a.s32.s32 %r86,%r103,%r104,%r86;
++	// end inline asm
++	ld.global.u32 	%r190, [%rd36+192];
++	shr.u32 	%r191, %r190, %r2;
++	and.b32  	%r107, %r191, 252645135;
++	ld.global.u32 	%r108, [%rd37+28];
++	// begin inline asm
++	dp4a.s32.s32 %r86,%r107,%r108,%r86;
++	// end inline asm
++	ld.global.u32 	%r192, [%rd36+224];
++	shr.u32 	%r193, %r192, %r2;
++	and.b32  	%r111, %r193, 252645135;
++	ld.global.u32 	%r112, [%rd37+32];
++	// begin inline asm
++	dp4a.s32.s32 %r86,%r111,%r112,%r86;
++	// end inline asm
++	cvt.rn.f32.s32 	%f23, %r86;
++	ld.global.f32 	%f24, [%rd39+-68];
++	mul.rn.f32 	%f25, %f23, %f24;
++	ld.global.f32 	%f26, [%rd39+-4];
++	mul.rn.f32 	%f27, %f26, %f12;
++	sub.rn.f32 	%f28, %f25, %f27;
++	fma.rn.f32 	%f29, %f28, %f6, %f22;
++	ld.global.u16 	%rs7, [%rd38+288];
++	// begin inline asm
++	cvt.f32.f16 %f7,%rs7;
++	// end inline asm
++	ld.global.u32 	%r194, [%rd36+288];
++	shr.u32 	%r195, %r194, %r2;
++	and.b32  	%r115, %r195, 252645135;
++	ld.global.u32 	%r116, [%rd37+36];
++	mov.u32 	%r118, %r5;
++	// begin inline asm
++	dp4a.s32.s32 %r118,%r115,%r116,%r118;
++	// end inline asm
++	ld.global.u32 	%r196, [%rd36+320];
++	shr.u32 	%r197, %r196, %r2;
++	and.b32  	%r119, %r197, 252645135;
++	ld.global.u32 	%r120, [%rd37+40];
++	// begin inline asm
++	dp4a.s32.s32 %r118,%r119,%r120,%r118;
++	// end inline asm
++	ld.global.u32 	%r198, [%rd36+352];
++	shr.u32 	%r199, %r198, %r2;
++	and.b32  	%r123, %r199, 252645135;
++	ld.global.u32 	%r124, [%rd37+44];
++	// begin inline asm
++	dp4a.s32.s32 %r118,%r123,%r124,%r118;
++	// end inline asm
++	ld.global.u32 	%r200, [%rd36+384];
++	shr.u32 	%r201, %r200, %r2;
++	and.b32  	%r127, %r201, 252645135;
++	ld.global.u32 	%r128, [%rd37+48];
++	// begin inline asm
++	dp4a.s32.s32 %r118,%r127,%r128,%r118;
++	// end inline asm
++	ld.global.u32 	%r202, [%rd36+416];
++	shr.u32 	%r203, %r202, %r2;
++	and.b32  	%r131, %r203, 252645135;
++	ld.global.u32 	%r132, [%rd37+52];
++	// begin inline asm
++	dp4a.s32.s32 %r118,%r131,%r132,%r118;
++	// end inline asm
++	ld.global.u32 	%r204, [%rd36+448];
++	shr.u32 	%r205, %r204, %r2;
++	and.b32  	%r135, %r205, 252645135;
++	ld.global.u32 	%r136, [%rd37+56];
++	// begin inline asm
++	dp4a.s32.s32 %r118,%r135,%r136,%r118;
++	// end inline asm
++	ld.global.u32 	%r206, [%rd36+480];
++	shr.u32 	%r207, %r206, %r2;
++	and.b32  	%r139, %r207, 252645135;
++	ld.global.u32 	%r140, [%rd37+60];
++	// begin inline asm
++	dp4a.s32.s32 %r118,%r139,%r140,%r118;
++	// end inline asm
++	ld.global.u32 	%r208, [%rd36+512];
++	shr.u32 	%r209, %r208, %r2;
++	and.b32  	%r143, %r209, 252645135;
++	ld.global.u32 	%r144, [%rd37+64];
++	// begin inline asm
++	dp4a.s32.s32 %r118,%r143,%r144,%r118;
++	// end inline asm
++	cvt.rn.f32.s32 	%f30, %r118;
++	ld.global.f32 	%f31, [%rd39+-64];
++	mul.rn.f32 	%f32, %f30, %f31;
++	ld.global.f32 	%f33, [%rd39];
++	mul.rn.f32 	%f34, %f33, %f12;
++	sub.rn.f32 	%f35, %f32, %f34;
++	fma.rn.f32 	%f36, %f35, %f7, %f29;
++	add.s64 	%rd39, %rd39, 16;
++	add.s64 	%rd38, %rd38, 1152;
++	add.s64 	%rd37, %rd37, 128;
++	add.s64 	%rd36, %rd36, 1152;
++	add.s32 	%r210, %r210, 4;
++	setp.ne.s32 	%p1, %r210, 16;
++	@%p1 bra 	$L__BB2_1;
++
++	cvta.to.global.u64 	%rd33, %rd13;
++	mul.wide.u32 	%rd34, %r1, 4;
++	add.s64 	%rd35, %rd33, %rd34;
++	st.global.f32 	[%rd35], %f36;
++	ret;
++
++}
++
+diff --git a/aios-inference/src/host/qwen4_head.rs b/aios-inference/src/host/qwen4_head.rs
+index e37902e..e78dde8 100644
+--- a/aios-inference/src/host/qwen4_head.rs
++++ b/aios-inference/src/host/qwen4_head.rs
+@@ -5,0 +6,5 @@ use std::{ptr::null_mut, time::Instant};
++use crate::host::qwen4::{
++    expert::{DOWN_Q4, GATE_Q4},
++    weights::Weights,
++};
++
+@@ -15,0 +21,6 @@ pub(crate) struct Head {
++    experts: Vec<[u64; 2]>,
++    stream: bool,
++    gate: Handle,
++    down: Handle,
++    routed: usize,
++    transferred: usize,
+@@ -19 +30,12 @@ impl Head {
+-    pub(crate) fn new(bytes: &[u8], verify: bool) -> Result<Self, String> {
++    pub(crate) fn new(w: &Weights, verify: bool, mode: &str) -> Result<Self, String> {
++        let bytes = &w.matrices["lm_head.weight"];
++        let stream = mode == "stream";
++        let layers = match mode {
++            "0" | "off" | "stream" => 0,
++            n => n
++                .parse::<usize>()
++                .ok()
++                .filter(|n| (1..=40).contains(n))
++                .ok_or("AIOS_Q4_GPU_EXPERTS expects off, stream or layer count 1..40")?,
++        };
++        let extra = (layers * 256 + if stream { MAX_BATCH * 8 } else { 0 }) * (GATE_Q4 + DOWN_Q4);
+@@ -24,3 +46,3 @@ impl Head {
+-        let mut d = Device::new(512 * M, ROWS * MAX_BATCH * 4)?;
+-        if bytes.len() > d.remaining {
+-            return Err("insufficient GPU budget for Q4 head".into());
++        let mut d = Device::new(512 * M + extra, ROWS * MAX_BATCH * 4)?;
++        if bytes.len() + extra > d.remaining {
++            return Err("insufficient GPU budget for Q4 head and requested experts".into());
+@@ -39,0 +62,31 @@ impl Head {
++        let mut gate = null_mut();
++        let mut down = null_mut();
++        let mut experts = Vec::new();
++        if extra > 0 {
++            check!((d.driver.cuModuleGetFunction)(
++                &mut gate,
++                d.extra,
++                c"expert_gate".as_ptr()
++            ));
++            check!((d.driver.cuModuleGetFunction)(
++                &mut down,
++                d.extra,
++                c"expert_down".as_ptr()
++            ));
++            if stream {
++                experts.push([
++                    d.alloc(MAX_BATCH * 8 * GATE_Q4)?,
++                    d.alloc(MAX_BATCH * 8 * DOWN_Q4)?,
++                ]);
++            } else {
++                for layer in &w.experts[..layers] {
++                    let m = layer[0].mmap.as_ref().ok_or("expert weights not mapped")?;
++                    let (g, down) = (m[0].as_slice(), m[1].as_slice());
++                    if (g.len(), down.len()) != (256 * GATE_Q4, 256 * DOWN_Q4) {
++                        return Err("unexpected Q4 expert dimensions".into());
++                    }
++                    experts.push([d.cache(g)?, d.cache(down)?]);
++                }
++            }
++            eprintln!("cuda_expert_mode={mode} buffers_bytes={extra}");
++        }
+@@ -51,0 +105,6 @@ impl Head {
++            experts,
++            stream,
++            gate,
++            down,
++            routed: 0,
++            transferred: 0,
+@@ -54,0 +114,85 @@ impl Head {
++    pub(crate) fn handles(&self, layer: usize) -> bool {
++        self.stream || layer < self.experts.len()
++    }
++    fn run_matrix(
++        &self,
++        kernel: Handle,
++        ptr: u64,
++        records: &[u32],
++        rows: usize,
++        count: usize,
++    ) -> Result<Vec<f32>, String> {
++        let d = &self.device;
++        assert!(
++            count <= MAX_BATCH * 8
++                && records.len() == count * (if rows == 1024 { 641 } else { 161 })
++        );
++        check!((d.driver.cuMemcpyHtoD_v2)(
++            d.x,
++            records.as_ptr().cast(),
++            records.len() * 4
++        ));
++        d.launch(kernel, count * rows / 128, 128, &mut [ptr, d.x, d.scratch])?;
++        let mut scores = vec![0f32; count * rows];
++        check!((d.driver.cuMemcpyDtoH_v2)(
++            scores.as_mut_ptr().cast(),
++            d.scratch,
++            scores.len() * 4
++        ));
++        Ok(scores)
++    }
++    pub(crate) fn experts<const N: usize>(
++        &mut self,
++        layer: usize,
++        x: &[Vec<f32>; N],
++        routes: &[Vec<usize>; N],
++        gate: &[u8],
++        down: &[u8],
++        silu: fn(f32) -> f32,
++    ) -> Result<Vec<f32>, String> {
++        assert!((1..=MAX_BATCH).contains(&N));
++        let [g, d] = self.experts[if self.stream { 0 } else { layer }];
++        let mut map = [usize::MAX; 256];
++        let mut used = 0;
++        let mut slots = Vec::with_capacity(N * 8);
++        let mut records = Vec::with_capacity(N * 8 * 641);
++        let mut activation = Vec::with_capacity(640);
++        for (input, ids) in x.iter().zip(routes) {
++            assert_eq!(ids.len(), 8);
++            activation.clear();
++            crate::host::q8::stripe_record(input, &mut activation);
++            assert_eq!(activation.len(), 640);
++            for &id in ids {
++                assert!(id < 256);
++                if self.stream && map[id] == usize::MAX {
++                    for (ptr, src, len) in [(g, gate, GATE_Q4), (d, down, DOWN_Q4)] {
++                        let src = &src[id * len..(id + 1) * len];
++                        check!((self.device.driver.cuMemcpyHtoD_v2)(
++                            ptr + (used * len) as u64,
++                            src.as_ptr().cast(),
++                            len
++                        ));
++                        self.transferred += len;
++                    }
++                    map[id] = used;
++                    used += 1;
++                }
++                let slot = if self.stream { map[id] } else { id } as u32;
++                slots.push(slot);
++                records.push(slot);
++                records.extend_from_slice(&activation);
++            }
++        }
++        let mut pair = self.run_matrix(self.gate, g, &records, 1024, N * 8)?;
++        records.clear();
++        for (slot, v) in slots.into_iter().zip(pair.chunks_exact_mut(1024)) {
++            for j in 0..512 {
++                v[j] = silu(v[j]) * v[512 + j]
++            }
++            records.push(slot);
++            crate::host::q8::stripe_record(&v[..512], &mut records);
++        }
++        self.routed += N * 8;
++        self.run_matrix(self.down, d, &records, 2048, N * 8)
++    }
++
+@@ -63 +207 @@ impl Head {
+-            crate::host::q8::head_record(x, &mut packed);
++            crate::host::q8::stripe_record(x, &mut packed);
+@@ -93,0 +238,6 @@ impl Drop for Head {
++        if !self.experts.is_empty() {
++            eprintln!(
++                "cuda_expert_vectors={} streamed_bytes={}",
++                self.routed, self.transferred
++            );
++        }

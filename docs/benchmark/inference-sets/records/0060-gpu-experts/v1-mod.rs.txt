@@ -1,0 +1,297 @@
+//! Experimental Direct3D 12 projection path for Stripe16 Q4.
+//! Only load the companion backend from the executable directory when requested.
+use super::{
+    expert::{DOWN_Q4, GATE_Q4},
+    model::silu,
+    q8,
+    weights::Weights,
+};
+use std::{collections::HashMap, ffi::c_void, os::windows::ffi::OsStrExt, time::Instant};
+type Ptr = *mut c_void;
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryExW(name: *const u16, file: Ptr, flags: u32) -> Ptr;
+    fn GetProcAddress(module: Ptr, name: *const u8) -> Ptr;
+    fn FreeLibrary(module: Ptr) -> i32;
+}
+type Run = unsafe extern "C" fn(
+    Ptr,
+    i32,
+    *const *const u8,
+    u32,
+    *const u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    *mut u32,
+) -> i32;
+
+pub(super) struct Engine {
+    lib: Ptr,
+    ctx: Ptr,
+    run: Run,
+    destroy: unsafe extern "C" fn(Ptr),
+    keys: HashMap<String, i32>,
+    pub(super) stream: bool,
+    verify: bool,
+    calls: usize,
+    heads: usize,
+    vectors: usize,
+    bytes: u64,
+    checked: usize,
+}
+
+impl Engine {
+    pub(super) fn new(w: &Weights, mode: &str) -> Self {
+        assert!(
+            matches!(mode, "gpu" | "mixed" | "head"),
+            "AIOS_Q4_DX12 expects gpu, mixed, head or off"
+        );
+        let start = Instant::now();
+        let file = std::env::current_exe()
+            .unwrap()
+            .with_file_name("aios_dx12.dll");
+        let path: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
+        let lib = unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), 0x800) };
+        assert!(
+            !lib.is_null(),
+            "cannot load {}: {}",
+            file.display(),
+            std::io::Error::last_os_error()
+        );
+        macro_rules! sym {
+            ($name:literal,$ty:ty) => {{
+                let p = unsafe { GetProcAddress(lib, concat!($name, "\0").as_ptr()) };
+                assert!(!p.is_null());
+                unsafe { std::mem::transmute::<Ptr, $ty>(p) }
+            }};
+        }
+        let create = sym!("dx_create", unsafe extern "C" fn() -> Ptr);
+        let cache = sym!(
+            "dx_cache",
+            unsafe extern "C" fn(Ptr, *const u8, usize) -> i32
+        );
+        let ctx = unsafe { create() };
+        assert!(!ctx.is_null(), "Direct3D 12 device initialization failed");
+        let mut engine = Self {
+            lib,
+            ctx,
+            run: sym!("dx_run", Run),
+            destroy: sym!("dx_destroy", unsafe extern "C" fn(Ptr)),
+            keys: HashMap::new(),
+            stream: mode == "gpu",
+            verify: std::env::var("AIOS_DX_VERIFY").as_deref() == Ok("1"),
+            calls: 0,
+            heads: 0,
+            vectors: 0,
+            bytes: 0,
+            checked: 0,
+        };
+        let mut total = 0;
+        for (k, bytes) in &w.matrices {
+            let attention = k.contains(".self_attn.") || k.contains(".linear_attn.");
+            if k != "lm_head.weight" && !(mode != "head" && attention && bytes.len() >= 512 * 1024)
+            {
+                continue;
+            }
+            let key = unsafe { cache(ctx, bytes.as_ptr(), bytes.len()) };
+            assert!(key >= 0, "DX12 weight transfer {k}");
+            engine.keys.insert(k.clone(), key);
+            total += bytes.len();
+        }
+        assert!(engine.keys.contains_key("lm_head.weight"));
+        eprintln!(
+            "dx12_mode={mode} matrices={} bytes={total} verify={} init_ms={:.3}",
+            engine.keys.len(),
+            engine.verify,
+            start.elapsed().as_secs_f64() * 1e3
+        );
+        engine
+    }
+    fn dispatch(
+        &mut self,
+        key: i32,
+        weights: &[&[u8]],
+        records: &[u32],
+        n: usize,
+        rows: usize,
+        blocks: usize,
+        reduce: bool,
+    ) -> Vec<u32> {
+        assert!((1..=128).contains(&n) && (1..=256).contains(&blocks));
+        assert!(rows > 0 && rows <= 248320 && rows % 16 == 0 && (!reduce || rows % 128 == 0));
+        assert_eq!(records.len(), n * (10 * blocks + 1));
+        let limit = if key < 0 { weights.len() } else { 1 };
+        assert!(
+            records
+                .chunks_exact(10 * blocks + 1)
+                .all(|r| (r[0] as usize) < limit)
+        );
+        let ptrs: Vec<_> = weights
+            .iter()
+            .map(|w| {
+                assert_eq!(w.len(), rows * blocks * 18);
+                self.bytes += w.len() as u64;
+                w.as_ptr()
+            })
+            .collect();
+        let mut out = vec![0u32; n * rows / if reduce { 64 } else { 1 }];
+        let rc = unsafe {
+            (self.run)(
+                self.ctx,
+                key,
+                ptrs.as_ptr(),
+                ptrs.len() as u32,
+                records.as_ptr(),
+                n as u32,
+                rows as u32,
+                blocks as u32,
+                reduce as u32,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, 0, "DX12 projection");
+        self.calls += 1;
+        out
+    }
+    fn check(&mut self, got: &[u32], expected: &[f32], label: &str) {
+        assert_eq!(got.len(), expected.len());
+        for (i, (a, b)) in got.iter().zip(expected).enumerate() {
+            assert_eq!(
+                *a,
+                b.to_bits(),
+                "DX12 mismatch {label} row {i}: {} != {b}",
+                f32::from_bits(*a)
+            );
+        }
+        self.checked += got.len();
+    }
+    fn pack<const N: usize>(x: &[Vec<f32>; N]) -> Vec<u32> {
+        let mut records = Vec::new();
+        for v in x {
+            records.push(0);
+            q8::head_record(v, &mut records);
+        }
+        records
+    }
+    pub(super) fn project<const N: usize>(
+        &mut self,
+        k: &str,
+        w: &[u8],
+        x: &[Vec<f32>; N],
+    ) -> Option<[Vec<f32>; N]> {
+        let key = *self.keys.get(k)?;
+        let blocks = x[0].len() / 32;
+        let rows = w.len() / (blocks * 18);
+        let out = self.dispatch(key, &[], &Self::pack(x), N, rows, blocks, false);
+        if self.verify {
+            let reference = q8::local_batch(w, x.each_ref().map(Vec::as_slice));
+            for (a, b) in out.chunks_exact(rows).zip(reference) {
+                self.check(a, &b, k);
+            }
+        }
+        Some(std::array::from_fn(|i| {
+            out[i * rows..(i + 1) * rows]
+                .iter()
+                .copied()
+                .map(f32::from_bits)
+                .collect()
+        }))
+    }
+    pub(super) fn predict<const N: usize>(&mut self, w: &[u8], x: &[Vec<f32>; N]) -> [usize; N] {
+        const ROWS: usize = 248320;
+        let key = self.keys["lm_head.weight"];
+        let records = Self::pack(x);
+        let out = self.dispatch(key, &[], &records, N, ROWS, 64, true);
+        let ids = std::array::from_fn(|i| {
+            out[i * (ROWS / 64)..(i + 1) * (ROWS / 64)]
+                .chunks_exact(2)
+                .max_by_key(|p| (p[0], p[1]))
+                .unwrap()[1] as usize
+        });
+        self.heads += N;
+        if self.verify {
+            let reference = self.project("lm_head.weight", w, x).unwrap();
+            for (id, scores) in ids.iter().zip(reference) {
+                assert_eq!(
+                    *id,
+                    scores
+                        .iter()
+                        .enumerate()
+                        .max_by(|a, b| a.1.total_cmp(b.1))
+                        .unwrap()
+                        .0
+                );
+            }
+        }
+        ids
+    }
+    pub(super) fn experts<const N: usize>(
+        &mut self,
+        x: &[Vec<f32>; N],
+        routes: &[Vec<usize>; N],
+        g: &[u8],
+        d: &[u8],
+    ) -> Vec<u32> {
+        let mut slots = [usize::MAX; 256];
+        let (mut gates, mut downs, mut packed) = (vec![], vec![], vec![]);
+        for (input, ids) in x.iter().zip(routes) {
+            assert_eq!(ids.len(), 8);
+            let mut r = Vec::new();
+            q8::head_record(input, &mut r);
+            for &id in ids {
+                if slots[id] == usize::MAX {
+                    slots[id] = gates.len();
+                    gates.push(&g[id * GATE_Q4..(id + 1) * GATE_Q4]);
+                    downs.push(&d[id * DOWN_Q4..(id + 1) * DOWN_Q4]);
+                }
+                packed.push(slots[id] as u32);
+                packed.extend_from_slice(&r);
+            }
+        }
+        let pair = self.dispatch(-1, &gates, &packed, N * 8, 1024, 64, false);
+        packed.clear();
+        let mut mid = [0f32; 512];
+        for (i, values) in pair.chunks_exact(1024).enumerate() {
+            let slot = slots[routes[i / 8][i % 8]];
+            if self.verify {
+                let [reference] = q8::local_batch(gates[slot], [&x[i / 8]]);
+                self.check(values, &reference, "gate_up");
+            }
+            for j in 0..512 {
+                mid[j] = silu(f32::from_bits(values[j])) * f32::from_bits(values[j + 512]);
+            }
+            packed.push(slot as u32);
+            q8::head_record(&mid, &mut packed);
+        }
+        let result = self.dispatch(-1, &downs, &packed, N * 8, 2048, 16, false);
+        self.vectors += N * 8;
+        if self.verify {
+            for (i, v) in result.chunks_exact(2048).enumerate() {
+                let slot = slots[routes[i / 8][i % 8]];
+                let [reference] = super::channel::guided::residual::tiled(
+                    gates[slot],
+                    downs[slot],
+                    [&x[i / 8]],
+                    false,
+                    None,
+                );
+                self.check(v, &reference, "down");
+            }
+        }
+        result
+    }
+}
+impl Drop for Engine {
+    fn drop(&mut self) {
+        eprintln!(
+            "dx12_calls={} heads={} experts={} streamed={} checked={}",
+            self.calls, self.heads, self.vectors, self.bytes, self.checked
+        );
+        unsafe {
+            (self.destroy)(self.ctx);
+            FreeLibrary(self.lib);
+        }
+    }
+}

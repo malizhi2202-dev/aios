@@ -1,0 +1,67 @@
+diff --git a/aios-inference-lab/src/host/qwen4/model.rs b/aios-inference-lab/src/host/qwen4/model.rs
+index 1e83c34..debcd13 100644
+--- a/aios-inference-lab/src/host/qwen4/model.rs
++++ b/aios-inference-lab/src/host/qwen4/model.rs
+@@ -380,7 +380,6 @@ impl CoreParts {
+ #[derive(Default)]
+ pub struct Stats {
+     pub(super) core: Option<Box<[CoreParts; 2]>>,
+-    pub(super) skip_prompt_undo: bool,
+     pub(super) pair_hits: bool,
+     pub(super) verify_hits: bool,
+     pub(super) moe_parts: Option<[MoeParts; 2]>,
+@@ -1177,18 +1176,6 @@ pub struct Decoder {
+     pub caches: [Cache; 40],
+     pub allocation: Option<crate::host::reuse::Allocation>,
+ }
+-fn wave_saves(score: bool, skip_prompt_undo: bool) -> bool {
+-    score || !skip_prompt_undo
+-}
+-
+-#[test]
+-fn only_unscored_prompt_chunks_can_skip_snapshots() {
+-    assert!(wave_saves(true, true));
+-    assert!(wave_saves(true, false));
+-    assert!(wave_saves(false, false));
+-    assert!(!wave_saves(false, true));
+-}
+-
+ impl Decoder {
+     pub fn step(
+         &mut self,
+@@ -1267,10 +1254,7 @@ impl Decoder {
+         assert!(lanes.iter().all(|s| s.len() == 40));
+         let owners = std::array::from_fn(|j| if j < n { j } else { extras[j - n] });
+         let (first, rest) = lanes.split_first_mut().unwrap();
+-        // With score=false all positions come from the prompt and are final.
+-        // Never use after_first here: even the first scored step can speculate.
+-        let saves = wave_saves(predict, stats.skip_prompt_undo).then_some(undo);
+-        self.forward_inner(first, rest, owners, ids, predict, stats, saves)
++        self.forward_inner(first, rest, owners, ids, predict, stats, Some(undo))
+     }
+     fn forward_inner<const N: usize>(
+         &mut self,
+diff --git a/aios-inference-lab/src/host/qwen4/waves/joint.rs b/aios-inference-lab/src/host/qwen4/waves/joint.rs
+index ff7bf8a..6b8a931 100644
+--- a/aios-inference-lab/src/host/qwen4/waves/joint.rs
++++ b/aios-inference-lab/src/host/qwen4/waves/joint.rs
+@@ -75,7 +75,6 @@ pub(super) fn execute(
+ ) -> f64 {
+     let mut s = Stats {
+         joint: true,
+-        skip_prompt_undo: std::env::var("AIOS_LAB_SKIP_PROMPT_UNDO").as_deref() == Ok("1"),
+         wave_weights: WaveWeights::All,
+         ..Default::default()
+     };
+diff --git a/tools/Build-Qwen4Dx.cmd b/tools/Build-Qwen4Dx.cmd
+index eb1f71d..1276fda 100644
+--- a/tools/Build-Qwen4Dx.cmd
++++ b/tools/Build-Qwen4Dx.cmd
+@@ -18,7 +18,6 @@ if /i "%~1"=="slots" set "OUT=output\35-lab-slots"
+ if /i "%~1"=="stage" set "OUT=output\35-lab-stage"
+ if /i "%~1"=="stage2" set "OUT=output\35-lab-stage2"
+ if /i "%~1"=="timing" set "OUT=output\35-lab-timing"
+-if /i "%~1"=="undo" set "OUT=output\35-lab-undo"
+ if not exist "%OUT%\release" mkdir "%OUT%\release" || goto :fail
+ if defined VSCMD_VER goto :compile
+   for /f "usebackq tokens=*" %%V in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%V"

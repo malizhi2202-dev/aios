@@ -1,0 +1,126 @@
+diff --git a/aios-inference-lab/src/host/qwen4/dx12/hot.rs b/aios-inference-lab/src/host/qwen4/dx12/hot.rs
+index 658285c..d84e7e0 100644
+--- a/aios-inference-lab/src/host/qwen4/dx12/hot.rs
++++ b/aios-inference-lab/src/host/qwen4/dx12/hot.rs
+@@ -31,24 +31,8 @@ pub(in crate::host::qwen4) struct Worker {
+     vectors: usize,
+     wait: f64,
+ }
+-const MAX_K: usize = 45;
+-const PER_SLOT_MIB: usize = 135;
+-const RESERVE_MIB: usize = 128;
+-
+-// Query after both D3D12 queues and the vocabulary are allocated. Only auto
+-// can shrink. A requested fixed size must either load exactly or fail.
+-fn capacity(request: &str, room_bytes: usize) -> Option<usize> {
+-    let room_mib = room_bytes >> 20;
+-    let limit = (room_mib.saturating_sub(RESERVE_MIB) / PER_SLOT_MIB).min(MAX_K);
+-    let k = match request {
+-        "auto" => limit,
+-        n => n.parse::<usize>().ok()?,
+-    };
+-    (1..=limit).contains(&k).then_some(k)
+-}
+-
+ fn plan(data: &str, k: usize) -> Vec<[u8; 256]> {
+-    assert!((1..=MAX_K).contains(&k));
++    assert!((1..=42).contains(&k));
+     let layers: Vec<_> = data
+         .lines()
+         .map(|line| {
+@@ -72,8 +56,12 @@ fn plan(data: &str, k: usize) -> Vec<[u8; 256]> {
+ }
+ impl Worker {
+     pub(super) fn new(w: &Weights, profile: &str, verify: bool) -> Self {
+-        let request = std::env::var("AIOS_LAB_HOT_K").unwrap_or_else(|_| "24".into());
+-        let counts = std::fs::read_to_string(profile).expect("Q8 calibration profile");
++        let k =
++            std::env::var("AIOS_LAB_HOT_K").map_or(24, |v| v.parse().expect("experts per layer"));
++        let map = plan(
++            &std::fs::read_to_string(profile).expect("Q8 calibration profile"),
++            k,
++        );
+         let files: Vec<Files> = w
+             .experts
+             .iter()
+@@ -93,16 +81,18 @@ impl Worker {
+         let (send, rx) = sync_channel::<Request>(1);
+         let (tx, receive) = sync_channel(1);
+         let (ready, wait) = sync_channel(0);
++        let layout = map.clone();
+         let handle = thread::Builder::new()
+             .name("q8-hot".into())
+             .spawn(move || {
+                 let start = Instant::now();
+                 let (mut engine, cache) = Engine::open("worker");
+                 let room = unsafe { (engine.room)(engine.ctx) };
+-                eprintln!("hot_room_mib={} requested_k={request}", room >> 20);
+-                let k = capacity(&request, room)
+-                    .expect("invalid hot K or insufficient local D3D12 memory budget");
+-                let layout = plan(&counts, k);
++                eprintln!("hot_room_mib={}", room >> 20);
++                assert!(
++                    room >= (135 * k + 128) << 20,
++                    "insufficient local D3D12 memory budget"
++                );
+                 let keys: Vec<[i32; 2]> = files
+                     .iter()
+                     .zip(&layout)
+@@ -129,11 +119,11 @@ impl Worker {
+                     .collect();
+                 eprintln!(
+                     "hot_k={k} hot_mib={} upload_ms={:.3}",
+-                    PER_SLOT_MIB * k,
++                    135 * k,
+                     start.elapsed().as_secs_f64() * 1e3
+                 );
+                 unsafe { (engine.seal)(engine.ctx) };
+-                ready.send(layout.clone()).unwrap();
++                ready.send(()).unwrap();
+                 let mut busy = 0.0;
+                 for request in rx {
+                     let begin = Instant::now();
+@@ -180,7 +170,7 @@ impl Worker {
+                 );
+             })
+             .expect("Q8 GPU queue");
+-        let map = wait.recv().expect("GPU setup");
++        wait.recv().expect("GPU setup");
+         Self {
+             map,
+             send: Some(send),
+@@ -271,22 +261,6 @@ mod tests {
+         plan(&vec![row; 39].join("\n"), 24);
+     }
+ 
+-    #[test]
+-    fn select_capacity_from_remaining_budget() {
+-        assert_eq!(capacity("auto", 6237 << 20), Some(45));
+-        assert_eq!(capacity("auto", 8192 << 20), Some(45));
+-        assert_eq!(capacity("42", 6237 << 20), Some(42));
+-        let exact = (RESERVE_MIB + 42 * PER_SLOT_MIB) << 20;
+-        assert_eq!(capacity("auto", exact), Some(42));
+-        assert_eq!(capacity("auto", exact - 1), Some(41));
+-        assert_eq!(capacity("42", exact - 1), None);
+-        assert_eq!(capacity("auto", 0), None);
+-        assert_eq!(capacity("auto", (RESERVE_MIB + PER_SLOT_MIB - 1) << 20), None);
+-        for bad in ["0", "46", "-1", "unknown", ""] {
+-            assert_eq!(capacity(bad, 8192 << 20), None);
+-        }
+-    }
+-
+     #[test]
+     fn capacity_is_per_layer() {
+         let mut rows = Vec::new();
+@@ -295,9 +269,9 @@ mod tests {
+             row[255 - layer] = "8";
+             rows.push(row.join(" "));
+         }
+-        for (layer, map) in plan(&rows.join("\n"), MAX_K).iter().enumerate() {
++        for (layer, map) in plan(&rows.join("\n"), 42).iter().enumerate() {
+             assert_eq!(map[255 - layer], 0);
+-            assert_eq!(map.iter().filter(|&&slot| slot != u8::MAX).count(), MAX_K);
++            assert_eq!(map.iter().filter(|&&slot| slot != u8::MAX).count(), 42);
+         }
+     }
+ 

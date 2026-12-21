@@ -1,0 +1,188 @@
+diff --git a/aios-inference-lab/src/host/qwen4/model.rs b/aios-inference-lab/src/host/qwen4/model.rs
+index 587158b..e701d4a 100644
+--- a/aios-inference-lab/src/host/qwen4/model.rs
++++ b/aios-inference-lab/src/host/qwen4/model.rs
+@@ -422,27 +422,7 @@ impl CoreParts {
+     }
+ }
+ #[derive(Default)]
+-pub(super) struct PleParts {
+-    table: super::weights::TableTiming,
+-    lookup: u64,
+-    key: u64,
+-    value: u64,
+-    post: u64,
+-    positions: usize,
+-}
+-impl PleParts {
+-    pub(super) fn report(&self, wave: usize, stage: &str) {
+-        let t = &self.table;
+-        println!(
+-            "ple_split={wave} stage={stage} positions={} reads={} mapped={} access_ns={} slow={} slow_ns={} max_ns={} lookup_ns={} key_ns={} value_ns={} post_ns={}",
+-            self.positions, t.reads, t.mapped, t.ns, t.slow, t.slow_ns, t.max_ns,
+-            self.lookup, self.key, self.value, self.post
+-        );
+-    }
+-}
+-#[derive(Default)]
+ pub struct Stats {
+-    pub(super) ple_parts: Option<Box<[PleParts; 2]>>,
+     pub(super) core: Option<Box<[CoreParts; 2]>>,
+     pub(super) skip_prompt_undo: bool,
+     pub(super) pair_hits: bool,
+@@ -649,26 +629,10 @@ impl Layer<'_> {
+         let _ = &mut inj;
+         (mixed, inj)
+     }
+-    fn ple(&mut self, st: &mut State, x: &mut [f32], ids: &[usize],
+-           mut timing: Option<&mut PleParts>) {
+-        let mut clock = timing.is_some().then(Instant::now);
+-        let mut lap = || {
+-            let now = Instant::now();
+-            now.duration_since(clock.replace(now).unwrap()).as_nanos() as u64
+-        };
+-        let data = self.w.ngram(ids, timing.as_deref_mut().map(|t| &mut t.table));
+-        if let Some(t) = timing.as_deref_mut() {
+-            t.lookup += lap();
+-            t.positions += 1;
+-        }
++    fn ple(&mut self, st: &mut State, x: &mut [f32], ids: &[usize]) {
++        let data = self.w.ngram(ids);
+         let k = self.mv("ple.key_proj", &data);
+-        if let Some(t) = timing.as_deref_mut() {
+-            t.key += lap();
+-        }
+         let v = self.mv("ple.value_proj", &data);
+-        if let Some(t) = timing.as_deref_mut() {
+-            t.value += lap();
+-        }
+         let keys = norm(&k, self.vector("ple.norm_key.weight"), 2048);
+         let query = norm(x, self.vector("ple.norm_query.weight"), 2048);
+         let mut val = V::new();
+@@ -682,9 +646,6 @@ impl Layer<'_> {
+         for i in 0..x.len() {
+             x[i] += val[i] + y[i]
+         }
+-        if let Some(t) = timing {
+-            t.post += lap();
+-        }
+     }
+     fn delta(&mut self, st: &mut State, raw: V, z: &[f32], a: &[f32], b: &[f32],
+              clock: Option<&mut CoreParts>) -> V {
+@@ -1422,8 +1383,7 @@ impl Decoder {
+                     {
+                         save[i][j - primary].ple.clone_from(&state.ple);
+                     }
+-                    layer.ple(state, &mut x[j], ids[j],
+-                              stats.ple_parts.as_mut().map(|p| &mut p[phase]));
++                    layer.ple(state, &mut x[j], ids[j]);
+                 }
+                 prof_add(&PROF.ple, tp);
+                 if let Some(parts) = &mut stats.core {
+diff --git a/aios-inference-lab/src/host/qwen4/waves/joint.rs b/aios-inference-lab/src/host/qwen4/waves/joint.rs
+index 779dbe2..cdfbae1 100644
+--- a/aios-inference-lab/src/host/qwen4/waves/joint.rs
++++ b/aios-inference-lab/src/host/qwen4/waves/joint.rs
+@@ -83,9 +83,6 @@ pub(super) fn execute(
+     if std::env::var("AIOS_LAB_CORE_STATS").as_deref() == Ok("1") {
+         s.core = Some(Box::default());
+     }
+-    if std::env::var("AIOS_LAB_PLE_STATS").as_deref() == Ok("1") {
+-        s.ple_parts = Some(Box::default());
+-    }
+     let mode = std::env::var("AIOS_LAB_COLD_ROWS").unwrap_or_else(|_| "0".into());
+     assert!(matches!(mode.as_str(), "0" | "1" | "verify"));
+     s.cold_rows = mode != "0";
+@@ -398,10 +395,6 @@ pub(super) fn execute(
+         parts[0].report(wave, "pre");
+         parts[1].report(wave, "gen");
+     }
+-    if let Some(parts) = s.ple_parts {
+-        parts[0].report(wave, "pre");
+-        parts[1].report(wave, "gen");
+-    }
+     if let Some(parts) = s.moe_parts {
+         for (stage, p) in ["pre", "gen"].into_iter().zip(parts) {
+             println!(
+diff --git a/tools/Build-Qwen4Dx.cmd b/tools/Build-Qwen4Dx.cmd
+index feb691a..64038e8 100644
+--- a/tools/Build-Qwen4Dx.cmd
++++ b/tools/Build-Qwen4Dx.cmd
+@@ -20,7 +20,6 @@ if /i "%~1"=="stage2" set "OUT=output\35-lab-stage2"
+ if /i "%~1"=="timing" set "OUT=output\35-lab-timing"
+ if /i "%~1"=="undo" set "OUT=output\35-lab-undo"
+ if /i "%~1"=="reuse" set "OUT=output\35-lab-reuse"
+-if /i "%~1"=="ple" set "OUT=output\35-lab-ple"
+ if not exist "%OUT%\release" mkdir "%OUT%\release" || goto :fail
+ if defined VSCMD_VER goto :compile
+   for /f "usebackq tokens=*" %%V in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%V"
+diff --git a/aios-inference-lab/src/host/qwen4/weights.rs b/aios-inference-lab/src/host/qwen4/weights.rs
+index 5804d39..0f041d6 100644
+--- a/aios-inference-lab/src/host/qwen4/weights.rs
++++ b/aios-inference-lab/src/host/qwen4/weights.rs
+@@ -396,38 +396,6 @@ pub struct ExpertFiles {
+     pub columns: bool,
+     pub alternate: Option<Arc<File>>,
+ }
+-// Nested inside the n-gram lookup time. Count logical 256-byte table
+-// accesses, not physical disk reads: Windows can serve them from its cache.
+-#[derive(Default)]
+-pub(super) struct TableTiming {
+-    pub reads: usize,
+-    pub mapped: usize,
+-    pub ns: u64,
+-    pub slow: usize,
+-    pub slow_ns: u64,
+-    pub max_ns: u64,
+-}
+-impl TableTiming {
+-    fn record(&mut self, mapped: bool, elapsed: u64) {
+-        self.reads += 1;
+-        self.mapped += mapped as usize;
+-        self.ns += elapsed;
+-        self.max_ns = self.max_ns.max(elapsed);
+-        if elapsed >= 1_000_000 {
+-            self.slow += 1;
+-            self.slow_ns += elapsed;
+-        }
+-    }
+-}
+-#[test]
+-fn ple_slow_reads_include_one_ms_and_keep_the_maximum() {
+-    let mut t = TableTiming::default();
+-    t.record(false, 999_999);
+-    t.record(true, 2_000_000);
+-    t.record(false, 1_000_000);
+-    assert_eq!((t.reads, t.mapped, t.slow), (3, 1, 2));
+-    assert_eq!((t.ns, t.slow_ns, t.max_ns), (3_999_999, 3_000_000, 2_000_000));
+-}
+ pub struct Weights {
+     pub matrices: HashMap<String, Vec<u8>>,
+     pub vectors: HashMap<String, Vec<f32>>,
+@@ -598,7 +566,7 @@ impl Weights {
+         .unwrap();
+         x
+     }
+-    pub(super) fn ngram(&self, history: &[usize], mut timing: Option<&mut TableTiming>) -> Vec<f32> {
++    pub fn ngram(&self, history: &[usize]) -> Vec<f32> {
+         let get = |key| &self.integers[&format!("layers.1.ple.ple_embedding.{key}")];
+         let (m, v, o) = (
+             get("layer_multipliers"),
+@@ -626,16 +594,11 @@ impl Weights {
+                 }
+                 let mut bytes = [0; 256];
+                 let pos = *offset as usize + row * 256;
+-                let mapped = self.hot_tables.get(i);
+-                let start = timing.is_some().then(Instant::now);
+-                if let Some(map) = mapped {
++                if let Some(map) = self.hot_tables.get(i) {
+                     bytes.copy_from_slice(&map.as_slice()[pos..pos + 256]);
+                 } else {
+                     read_at(file, pos as u64, &mut bytes);
+                 }
+-                if let (Some(t), Some(start)) = (timing.as_deref_mut(), start) {
+-                    t.record(mapped.is_some(), start.elapsed().as_nanos() as u64);
+-                }
+                 result.extend(bytes.chunks_exact(2).map(q8::bf));
+                 break;
+             }

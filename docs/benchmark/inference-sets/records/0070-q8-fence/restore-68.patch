@@ -1,0 +1,70 @@
+diff --git a/tools/Build-Qwen4Dx.cmd b/tools/Build-Qwen4Dx.cmd
+--- a/tools/Build-Qwen4Dx.cmd
++++ b/tools/Build-Qwen4Dx.cmd
+@@ -9,6 +9,5 @@
+ if /i "%~1"=="hot3" set "OUT=output\35-lab-hot3"
+ if /i "%~1"=="room" set "OUT=output\35-lab-room"
+ if /i "%~1"=="cold" set "OUT=output\35-lab-cold"
+-if /i "%~1"=="fence" set "OUT=output\35-lab-fence"
+ if not exist "%OUT%\release" mkdir "%OUT%\release" || goto :fail
+ if defined VSCMD_VER goto :compile
+diff --git a/aios-inference-lab/src/host/qwen4/dx12/backend.cpp b/aios-inference-lab/src/host/qwen4/dx12/backend.cpp
+--- a/aios-inference-lab/src/host/qwen4/dx12/backend.cpp
++++ b/aios-inference-lab/src/host/qwen4/dx12/backend.cpp
+@@ -34,11 +34,5 @@
+     static constexpr size_t MiB=1<<20;
+     static constexpr size_t capacity=16*MiB;
++    ~Backend(){ if(event) CloseHandle(event); }
+-    LONGLONG pollTicks=0;
+-    uint64_t polls=0, ready=0;
+-    ~Backend(){
+-        if(pollTicks && polls)
+-            fprintf(stderr,"hot_poll_us=400 attempts=%llu ready=%llu\n",polls,ready);
+-        if(event) CloseHandle(event);
+-    }
+     Buffer buffer(size_t size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state) {
+         D3D12_HEAP_PROPERTIES props={heap};
+@@ -53,11 +47,5 @@
+         return b;
+     }
+     void init() {
+-        char opt[2]={};
+-        if(GetEnvironmentVariableA("AIOS_LAB_HOT_POLL",opt,sizeof(opt))==1 && opt[0]=='1'){
+-            LARGE_INTEGER freq;
+-            if(!QueryPerformanceFrequency(&freq)) throw E_FAIL;
+-            pollTicks=freq.QuadPart/2500;
+-        }
+         ComPtr<IDXGIFactory6> factory;
+         check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+@@ -105,22 +93,9 @@
+         check(cmd->Reset(alloc.Get(),shader.Get()));
+     }
++    void wait(){
+-    void wait(bool expert=false){
+         check(cmd->Close());
+         ID3D12CommandList* list[]={cmd.Get()};
+         queue->ExecuteCommandLists(1,list);
+         check(queue->Signal(fence.Get(),++seq));
+-        // Register the event only after polling to avoid stale signals.
+-        if(expert && pollTicks){
+-            ++polls;
+-            LARGE_INTEGER start, now;
+-            QueryPerformanceCounter(&start);
+-            do {
+-                const auto value=fence->GetCompletedValue();
+-                if(value==UINT64_MAX) throw E_FAIL;
+-                if(value>=seq){ ++ready; return; }
+-                YieldProcessor();
+-                QueryPerformanceCounter(&now);
+-            } while(now.QuadPart-start.QuadPart<pollTicks);
+-        }
+         check(fence->SetEventOnCompletion(seq,event));
+         if(WaitForSingleObject(event,INFINITE)!=WAIT_OBJECT_0 || fence->GetCompletedValue()==UINT64_MAX)
+@@ -221,6 +196,6 @@
+         c->CopyBufferRegion(b->readback.Get(),0,b->output.Get(),0,bytes);
+         b->barrier(b->output,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
++        b->wait();
+-        b->wait(q8 && rows!=248320);
+         void* data=nullptr;
+         D3D12_RANGE read={0,bytes};
+         check(b->readback->Map(0,&read,&data));

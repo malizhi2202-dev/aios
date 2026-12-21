@@ -1,0 +1,175 @@
+// Windows-only experiment. All GPU work goes through one D3D12 compute queue.
+#define NOMINMAX
+#include <windows.h>
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+#include <cstdio>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+#include "stripe.h"
+using Microsoft::WRL::ComPtr;
+using Buffer = ComPtr<ID3D12Resource>;
+static void check(HRESULT hr) {
+    if (FAILED(hr)) {
+        fprintf(stderr,"D3D12 HRESULT=0x%08lx\n",hr);
+        throw hr;
+    }
+}
+struct Backend {
+    ComPtr<ID3D12Device> dev;
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> cmd;
+    ComPtr<ID3D12RootSignature> root;
+    ComPtr<ID3D12PipelineState> shader;
+    ComPtr<ID3D12Fence> fence;
+    HANDLE event = nullptr;
+    uint64_t seq=0;
+    Buffer input, output, readback, upload;
+    std::vector<Buffer> weights;
+    static constexpr size_t MiB=1<<20;
+    static constexpr size_t capacity=16*MiB;
+    ~Backend(){ if(event) CloseHandle(event); }
+    Buffer buffer(size_t size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state) {
+        D3D12_HEAP_PROPERTIES props={heap};
+        D3D12_RESOURCE_DESC desc={};
+        desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;
+        desc.Width=size; desc.Height=desc.DepthOrArraySize=desc.MipLevels=1;
+        desc.SampleDesc.Count=1; desc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if(state==D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+            desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        Buffer b;
+        check(dev->CreateCommittedResource(&props,D3D12_HEAP_FLAG_NONE,&desc,state,nullptr,IID_PPV_ARGS(&b)));
+        return b;
+    }
+    void init() {
+        ComPtr<IDXGIFactory6> factory;
+        check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+        ComPtr<IDXGIAdapter1> adapter;
+        check(factory->EnumAdapterByGpuPreference(0,DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,IID_PPV_ARGS(&adapter)));
+        DXGI_ADAPTER_DESC1 desc={};
+        check(adapter->GetDesc1(&desc));
+        if(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) throw E_FAIL;
+        check(D3D12CreateDevice(adapter.Get(),D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(&dev)));
+        D3D12_FEATURE_DATA_SHADER_MODEL sm={D3D_SHADER_MODEL_6_4};
+        check(dev->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL,&sm,sizeof(sm)));
+        if(sm.HighestShaderModel<D3D_SHADER_MODEL_6_4) throw E_FAIL;
+        fprintf(stderr,"dx12_device=%ls dedicated_mib=%zu shader=cs_6_4\n",desc.Description,desc.DedicatedVideoMemory/MiB);
+        D3D12_COMMAND_QUEUE_DESC q={D3D12_COMMAND_LIST_TYPE_COMPUTE};
+        check(dev->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)));
+        check(dev->CreateCommandAllocator(q.Type,IID_PPV_ARGS(&alloc)));
+        check(dev->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence)));
+        event=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        if(!event) throw E_FAIL;
+        D3D12_ROOT_PARAMETER p[4]={};
+        p[0].ParameterType=p[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;
+        p[1].Descriptor.ShaderRegister=1;
+        p[2].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;
+        p[3].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        p[3].Constants.Num32BitValues=3;
+        D3D12_ROOT_SIGNATURE_DESC rs={4,p};
+        ComPtr<ID3DBlob> blob;
+        check(D3D12SerializeRootSignature(&rs,D3D_ROOT_SIGNATURE_VERSION_1,&blob,nullptr));
+        check(dev->CreateRootSignature(0,blob->GetBufferPointer(),blob->GetBufferSize(),IID_PPV_ARGS(&root)));
+        D3D12_COMPUTE_PIPELINE_STATE_DESC ps={};
+        ps.pRootSignature=root.Get(); ps.CS={kShader,sizeof(kShader)};
+        check(dev->CreateComputePipelineState(&ps,IID_PPV_ARGS(&shader)));
+        check(dev->CreateCommandList(0,q.Type,alloc.Get(),nullptr,IID_PPV_ARGS(&cmd)));
+        check(cmd->Close());
+        input=buffer(2*MiB,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+        output=buffer(capacity,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        readback=buffer(capacity,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+        upload=buffer(288*MiB,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+    }
+    void begin(){
+        check(alloc->Reset());
+        check(cmd->Reset(alloc.Get(),shader.Get()));
+    }
+    void wait(){
+        check(cmd->Close());
+        ID3D12CommandList* list[]={cmd.Get()};
+        queue->ExecuteCommandLists(1,list);
+        check(queue->Signal(fence.Get(),++seq));
+        check(fence->SetEventOnCompletion(seq,event));
+        if(WaitForSingleObject(event,INFINITE)!=WAIT_OBJECT_0 || fence->GetCompletedValue()==UINT64_MAX)
+            throw E_FAIL;
+    }
+    void barrier(Buffer& b,D3D12_RESOURCE_STATES before,D3D12_RESOURCE_STATES after){
+        D3D12_RESOURCE_BARRIER r={};
+        r.Transition={b.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,before,after};
+        cmd->ResourceBarrier(1,&r);
+    }
+    static void write(Buffer& dest,const void* src,size_t len) {
+        void* ptr=nullptr;
+        D3D12_RANGE empty={0,0}, written={0,len};
+        check(dest->Map(0,&empty,&ptr));
+        memcpy(ptr,src,len);
+        dest->Unmap(0,&written);
+    }
+};
+#define API extern "C" __declspec(dllexport)
+API Backend* dx_create(){
+    Backend* b=nullptr;
+    try { b=new Backend; b->init(); return b; }
+    catch(...){ delete b; return nullptr; }
+}
+API void dx_destroy(Backend* b){ delete b; }
+API int dx_cache(Backend* b,const void* src,size_t n){
+    if(!n || n>288*Backend::MiB) return -1;
+    try {
+        Buffer w=b->buffer(n,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
+        Backend::write(b->upload,src,n);
+        b->begin();
+        b->cmd->CopyBufferRegion(w.Get(),0,b->upload.Get(),0,n);
+        b->barrier(w,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        b->wait();
+        b->weights.push_back(w);
+        return int(b->weights.size()-1);
+    } catch(...){return -1;}
+}
+API int dx_run(Backend* b,int key,const unsigned char* const* slices,unsigned count,
+               const uint32_t* x,unsigned batch,unsigned rows,unsigned blocks,
+               unsigned reduce,void* result){
+    const size_t mat=size_t(rows)*blocks*18;
+    const size_t n=size_t(batch)*(10*blocks+1)*4;
+    const size_t bytes=size_t(batch)*rows*(reduce?8:4)/(reduce?128:1);
+    if(!rows || rows%16 || !blocks || !batch || bytes>Backend::capacity || n>2*Backend::MiB ||
+       (reduce && rows%128) || (key<0 && (!count || mat*count>288*Backend::MiB))) return -1;
+    try {
+        auto w=b->upload.Get();
+        D3D12_RANGE empty={0,0};
+        if(key<0){
+            void* dst=nullptr;
+            check(w->Map(0,&empty,&dst));
+            for(unsigned i=0;i<count;++i)
+                memcpy(static_cast<uint8_t*>(dst)+i*mat,slices[i],mat);
+            D3D12_RANGE written={0,count*mat};
+            w->Unmap(0,&written);
+        } else {
+            w=b->weights.at(key).Get();
+            if(w->GetDesc().Width!=mat) return -1;
+        }
+        Backend::write(b->input,x,n);
+        b->begin();
+        auto c=b->cmd.Get();
+        c->SetComputeRootSignature(b->root.Get());
+        c->SetComputeRootShaderResourceView(0,w->GetGPUVirtualAddress());
+        c->SetComputeRootShaderResourceView(1,b->input->GetGPUVirtualAddress());
+        c->SetComputeRootUnorderedAccessView(2,b->output->GetGPUVirtualAddress());
+        unsigned params[]={rows,blocks,reduce};
+        c->SetComputeRoot32BitConstants(3,3,params,0);
+        c->Dispatch((rows+127)/128,batch,1);
+        b->barrier(b->output,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
+        c->CopyBufferRegion(b->readback.Get(),0,b->output.Get(),0,bytes);
+        b->barrier(b->output,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        b->wait();
+        void* data=nullptr;
+        D3D12_RANGE read={0,bytes};
+        check(b->readback->Map(0,&read,&data));
+        memcpy(result,data,bytes);
+        b->readback->Unmap(0,&empty);
+        return 0;
+    } catch(...){return -1;}
+}

@@ -1,0 +1,148 @@
+diff --git a/tools/Build-Qwen4Dx.cmd b/tools/Build-Qwen4Dx.cmd
+--- a/tools/Build-Qwen4Dx.cmd
++++ b/tools/Build-Qwen4Dx.cmd
+@@ -10,6 +10,5 @@
+ if /i "%~1"=="room" set "OUT=output\35-lab-room"
+ if /i "%~1"=="cold" set "OUT=output\35-lab-cold"
+ if /i "%~1"=="fence" set "OUT=output\35-lab-fence"
+-if /i "%~1"=="phase" set "OUT=output\35-lab-phase"
+ if not exist "%OUT%\release" mkdir "%OUT%\release" || goto :fail
+ if defined VSCMD_VER goto :compile
+diff --git a/aios-inference-lab/src/host/qwen4/model.rs b/aios-inference-lab/src/host/qwen4/model.rs
+--- a/aios-inference-lab/src/host/qwen4/model.rs
++++ b/aios-inference-lab/src/host/qwen4/model.rs
+@@ -320,9 +320,6 @@
+ }
+ #[derive(Default)]
+ pub struct Stats {
+     pub joint: bool,
+-    pub after_first: bool,
+-    pub hot_wait_ms: f64,
+-    pub fused_jobs: usize,
+     pub jobs: usize,
+     pub tiles: usize,
+diff --git a/aios-inference-lab/src/host/qwen4/expert.rs b/aios-inference-lab/src/host/qwen4/expert.rs
+--- a/aios-inference-lab/src/host/qwen4/expert.rs
++++ b/aios-inference-lab/src/host/qwen4/expert.rs
+@@ -171,7 +171,6 @@
+ }
+ #[derive(Default)]
+ pub(super) struct ColdStats {
+     pub enabled: bool,
+-    decode_only: bool,
+     pub jobs: usize,
+     pub rows: usize,
+@@ -180,10 +179,5 @@
+     pub compute_ms: f64,
+ }
++impl Drop for ColdStats {
+-impl ColdStats {
+-    pub(super) fn active(&self, after_first: bool) -> bool {
+-        self.enabled && (!self.decode_only || after_first)
+-    }
+-}
+-impl Drop for ColdStats {
+     fn drop(&mut self) {
+         if self.jobs > 0 {
+@@ -213,7 +207,5 @@
+             cold: {
+                 let mut stats = ColdStats::default();
++                stats.enabled = std::env::var("AIOS_LAB_COLD_FUSE").as_deref() == Ok("1");
+-                let mode = std::env::var("AIOS_LAB_COLD_FUSE");
+-                stats.decode_only = mode.as_deref() == Ok("decode");
+-                stats.enabled = stats.decode_only || mode.as_deref() == Ok("1");
+                 stats
+             },
+@@ -356,15 +348,6 @@
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    #[test]
+-    fn cold_policy_switches_only_after_first_token() {
+-        let mut policy = ColdStats::default();
+-        assert!(!policy.active(false) && !policy.active(true));
+-        policy.enabled = true;
+-        assert!(policy.active(false) && policy.active(true));
+-        policy.decode_only = true;
+-        assert!(!policy.active(false) && policy.active(true));
+-    }
+     #[test]
+     fn reader_callbacks_preserve_ids_and_leave_the_normal_queue_empty() {
+diff --git a/aios-inference-lab/src/host/qwen4/model/schedule.rs b/aios-inference-lab/src/host/qwen4/model/schedule.rs
+--- a/aios-inference-lab/src/host/qwen4/model/schedule.rs
++++ b/aios-inference-lab/src/host/qwen4/model/schedule.rs
+@@ -254,6 +254,5 @@
+         let mut output = None;
+         #[cfg(target_feature = "avx512vnni")]
++        let fuse = readers.cold.enabled && self.dx.as_deref().is_some_and(|dx| dx.hot.is_some());
+-        let fuse = readers.cold.active(stats.after_first)
+-            && self.dx.as_deref().is_some_and(|dx| dx.hot.is_some());
+         #[cfg(not(target_feature = "avx512vnni"))]
+         let fuse = false;
+@@ -281,7 +280,6 @@
+             inputs.run(self.pool, previous, stats);
+             let wait = Instant::now();
+             if fuse {
+                 assert_eq!(tasks.len(), chunk.len());
+-                stats.fused_jobs += tasks.len();
+                 for (j, rx) in chunk.iter_mut().zip(tasks) {
+                     let (expert, values, compute_ms) = rx.recv().expect("cold expert evaluation");
+@@ -327,5 +325,5 @@
+                 .as_mut()
+                 .unwrap()
++                .finish();
+-                .finish(&mut stats.hot_wait_ms);
+             assert_eq!(result.len(), hot_rows.len() * 2048);
+             for ((row, rank), v) in hot_rows.into_iter().zip(result.chunks_exact(2048)) {
+diff --git a/aios-inference-lab/src/host/qwen4/dx12/hot.rs b/aios-inference-lab/src/host/qwen4/dx12/hot.rs
+--- a/aios-inference-lab/src/host/qwen4/dx12/hot.rs
++++ b/aios-inference-lab/src/host/qwen4/dx12/hot.rs
+@@ -235,5 +235,5 @@
+         rows
+     }
++    pub(in crate::host::qwen4) fn finish(&mut self) -> Vec<u32> {
+-    pub(in crate::host::qwen4) fn finish(&mut self, wait_ms: &mut f64) -> Vec<u32> {
+         let t = Instant::now();
+         let y = self.receive.recv().expect("hot expert completion");
+@@ -240,5 +240,3 @@
++        self.wait += t.elapsed().as_secs_f64() * 1e3;
+-        let elapsed = t.elapsed().as_secs_f64() * 1e3;
+-        self.wait += elapsed;
+-        *wait_ms += elapsed;
+         y
+     }
+diff --git a/aios-inference-lab/src/host/qwen4/waves/joint.rs b/aios-inference-lab/src/host/qwen4/waves/joint.rs
+--- a/aios-inference-lab/src/host/qwen4/waves/joint.rs
++++ b/aios-inference-lab/src/host/qwen4/waves/joint.rs
+@@ -168,6 +168,5 @@
+     let (mut first, mut last, mut decoded) = (0., 0., 0usize);
+     let mut dt = Vec::new();
+     let mut before = 0;
+-    let mut at_first = (0, 0, 0., 0., 0., 0., 0.);
+     let mut scored = 0;
+     loop {
+@@ -314,9 +313,6 @@
+         s.accepted += accepted;
+         if dt.is_empty() {
+             first = now;
+             before = s.shared;
+-            at_first = (s.misses, s.fused_jobs, s.wait_ms, s.hot_wait_ms,
+-                        s.moe_ms, s.head_ms, s.draft_ms);
+-            s.after_first = true;
+         } else {
+             decoded += n + accepted;
+@@ -352,12 +348,4 @@
+         s.correct
+     );
++    first
+-    if std::env::var("AIOS_LAB_PHASE_STATS").as_deref() == Ok("1") {
+-        let (m, f, w, g, e, h, a) = at_first;
+-        println!(
+-            "phase={wave} pre_miss={m} pre_fuse={f} pre_wait={w:.5} pre_hot={g:.5} pre_moe={e:.5} pre_head={h:.5} pre_draft={a:.5} gen_miss={} gen_fuse={} gen_wait={:.5} gen_hot={:.5} gen_moe={:.5} gen_head={:.5} gen_draft={:.5}",
+-            s.misses-m, s.fused_jobs-f, s.wait_ms-w, s.hot_wait_ms-g,
+-            s.moe_ms-e, s.head_ms-h, s.draft_ms-a
+-        );
+-    }
+-    first
+ }

@@ -18,6 +18,10 @@
 | 对比模型推理质量和性能 | [aios-inference](.agents/skills/aios-inference/SKILL.md) |
 | 打包、核验、安装或回滚镜像 | [aios-release](.agents/skills/aios-release/SKILL.md) |
 
+## 35B 推理引擎硬性约束
+
+涉及 Qwen4-35B-A3B 时先读 [研发目标与验收标准](docs/AIOS-Qwen4-35B-goals.md)。新引擎完全不依赖 CUDA、cuDNN、cuBLAS、TensorRT、第三方推理框架、计算内核或加速库。允许系统原生接口、硬件驱动、DirectX 12、HLSL 和 CPU 原生指令。原纯 CPU 版本 `cpu-resident-20261220`（`dc99050`）冻结，只作对照。新 CPU、GPU 和混合路线独立开发，禁止改动原路线。按全 Q8、Q8＋Q4 混合精度、全 Q4 的顺序分组串行测试。
+
 ## 实验先查后跑
 
 - 调整算法、开启优化或回答历史问题前，先查[实验台账](docs/benchmark/EXPERIMENTS.md)和对应模块的历史断点。从仓库根运行 `node tools/experiments.cjs 4B CPU` 或 `node tools/experiments.cjs --history 关键词`。核对版本、环境、开关、负载和统计口径。相同问题优先引用已有证据。复测要写明改变了什么或要验证什么，照常执行必要的回归。

@@ -1,0 +1,11 @@
+@echo off
+cd /d "%~dp0"
+chcp 65001 >nul
+set "AIOS_CPU_THREADS=12"
+mode con cols=102 lines=30
+title Windows  -  ask.exe  -  %1
+@echo on
+ask.exe Qwen3-4B-Instruct-2507-Q4_K_M.gguf %1 --stats < questions.txt
+@echo off
+if errorlevel 1 exit /b 1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File photo.ps1 %1 2> "%1-err.log"

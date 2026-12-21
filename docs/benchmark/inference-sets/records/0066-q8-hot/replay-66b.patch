@@ -1,0 +1,101 @@
+diff --git a/aios-inference-lab/src/host/qwen4/model.rs b/aios-inference-lab/src/host/qwen4/model.rs
+index 25f4cc0..99430d8 100644
+--- a/aios-inference-lab/src/host/qwen4/model.rs
++++ b/aios-inference-lab/src/host/qwen4/model.rs
+@@ -69,40 +69,6 @@ unsafe fn sigmoid_ps_512(x: std::arch::x86_64::__m512) -> std::arch::x86_64::__m
+         _mm512_div_ps(one, _mm512_add_ps(one, exp_ps_512(neg)))
+     }
+ }
+-#[inline]
+-fn mix_gate_post(part: &mut [f32], hs: &[f32]) {
+-    assert_eq!(part.len(), hs.len());
+-    #[cfg(target_feature = "avx512f")]
+-    {
+-        unsafe {
+-            use std::arch::x86_64::*;
+-            let q = _mm512_set1_ps(0.25);
+-            let n16 = part.len() & !15;
+-            let mut idx = 0;
+-            while idx < n16 {
+-                let vv = _mm512_loadu_ps(part.as_ptr().add(idx));
+-                let vh = _mm512_loadu_ps(hs.as_ptr().add(idx));
+-                let res = _mm512_mul_ps(_mm512_mul_ps(sigmoid_ps_512(vv), vh), q);
+-                _mm512_storeu_ps(part.as_mut_ptr().add(idx), res);
+-                idx += 16;
+-            }
+-            // Projection workers may split a gate at any lane. Keep the tail
+-            // on the same sigmoid approximation as all complete vectors.
+-            if n16 < part.len() {
+-                let mask = ((1u32 << (part.len() - n16)) - 1) as u16;
+-                let vv = _mm512_maskz_loadu_ps(mask, part.as_ptr().add(n16));
+-                let vh = _mm512_maskz_loadu_ps(mask, hs.as_ptr().add(n16));
+-                let res = _mm512_mul_ps(_mm512_mul_ps(sigmoid_ps_512(vv), vh), q);
+-                _mm512_mask_storeu_ps(part.as_mut_ptr().add(n16), mask, res);
+-            }
+-        }
+-        return;
+-    }
+-    #[cfg(not(target_feature = "avx512f"))]
+-    for (v, &h) in part.iter_mut().zip(hs) {
+-        *v = sigmoid(*v) * h * 0.25
+-    }
+-}
+ fn sigmoid(x: f32) -> f32 {
+     1. / (1. + (-x).exp())
+ }
+@@ -494,7 +460,30 @@ impl Layer<'_> {
+         let w = &self.w.matrices[&format!("{}{k}.input_mix_weight_up.weight", self.prefix)];
+         let post = |i: usize, base: usize, part: &mut [f32]| {
+             let hs = &h[i][base..base + part.len()];
+-            mix_gate_post(part, hs);
++            #[cfg(target_feature = "avx512f")]
++            {
++                unsafe {
++                    use std::arch::x86_64::*;
++                    let q = _mm512_set1_ps(0.25);
++                    let n16 = part.len() & !15;
++                    let mut idx = 0;
++                    while idx < n16 {
++                        let vv = _mm512_loadu_ps(part.as_ptr().add(idx));
++                        let vh = _mm512_loadu_ps(hs.as_ptr().add(idx));
++                        let res = _mm512_mul_ps(_mm512_mul_ps(sigmoid_ps_512(vv), vh), q);
++                        _mm512_storeu_ps(part.as_mut_ptr().add(idx), res);
++                        idx += 16;
++                    }
++                    for idx in n16..part.len() {
++                        part[idx] = sigmoid(part[idx]) * hs[idx] * 0.25;
++                    }
++                }
++                return;
++            }
++            #[cfg(not(target_feature = "avx512f"))]
++            for (v, &h) in part.iter_mut().zip(hs) {
++                *v = sigmoid(*v) * h * 0.25
++            }
+         };
+         let gates: [V; N] = if N == 1 {
+             std::array::from_fn(|i| {
+@@ -1569,23 +1558,6 @@ mod tests {
+         }
+     }
+ 
+-    #[test]
+-    fn mix_gate_bits_ignore_worker_boundaries() {
+-        let values: Vec<_> = (0..2048).map(|i| (i as f32 - 1024.) / 71.).collect();
+-        let h: Vec<_> = (0..2048).map(|i| (i % 31) as f32 / 11. - 1.).collect();
+-        let mut expected = values.clone();
+-        mix_gate_post(&mut expected, &h);
+-        for size in (1..=33).chain([128, 171, 205, 256, 342]) {
+-            let mut actual = values.clone();
+-            for (part, hs) in actual.chunks_mut(size).zip(h.chunks(size)) {
+-                mix_gate_post(part, hs);
+-            }
+-            for (a, b) in actual.iter().zip(&expected) {
+-                assert_eq!(a.to_bits(), b.to_bits(), "worker slice {size}");
+-            }
+-        }
+-    }
+-
+     #[test]
+     fn router_resolves_equal_logits_by_id() {
+         let mut scores = vec![0.; 256];

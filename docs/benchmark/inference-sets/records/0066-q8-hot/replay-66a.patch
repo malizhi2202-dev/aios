@@ -1,0 +1,416 @@
+diff --git a/aios-inference-lab/src/host/qwen4/model.rs b/aios-inference-lab/src/host/qwen4/model.rs
+index 25f4cc0..7498045 100644
+--- a/aios-inference-lab/src/host/qwen4/model.rs
++++ b/aios-inference-lab/src/host/qwen4/model.rs
+@@ -69,40 +69,6 @@ unsafe fn sigmoid_ps_512(x: std::arch::x86_64::__m512) -> std::arch::x86_64::__m
+         _mm512_div_ps(one, _mm512_add_ps(one, exp_ps_512(neg)))
+     }
+ }
+-#[inline]
+-fn mix_gate_post(part: &mut [f32], hs: &[f32]) {
+-    assert_eq!(part.len(), hs.len());
+-    #[cfg(target_feature = "avx512f")]
+-    {
+-        unsafe {
+-            use std::arch::x86_64::*;
+-            let q = _mm512_set1_ps(0.25);
+-            let n16 = part.len() & !15;
+-            let mut idx = 0;
+-            while idx < n16 {
+-                let vv = _mm512_loadu_ps(part.as_ptr().add(idx));
+-                let vh = _mm512_loadu_ps(hs.as_ptr().add(idx));
+-                let res = _mm512_mul_ps(_mm512_mul_ps(sigmoid_ps_512(vv), vh), q);
+-                _mm512_storeu_ps(part.as_mut_ptr().add(idx), res);
+-                idx += 16;
+-            }
+-            // Projection workers may split a gate at any lane. Keep the tail
+-            // on the same sigmoid approximation as all complete vectors.
+-            if n16 < part.len() {
+-                let mask = ((1u32 << (part.len() - n16)) - 1) as u16;
+-                let vv = _mm512_maskz_loadu_ps(mask, part.as_ptr().add(n16));
+-                let vh = _mm512_maskz_loadu_ps(mask, hs.as_ptr().add(n16));
+-                let res = _mm512_mul_ps(_mm512_mul_ps(sigmoid_ps_512(vv), vh), q);
+-                _mm512_mask_storeu_ps(part.as_mut_ptr().add(n16), mask, res);
+-            }
+-        }
+-        return;
+-    }
+-    #[cfg(not(target_feature = "avx512f"))]
+-    for (v, &h) in part.iter_mut().zip(hs) {
+-        *v = sigmoid(*v) * h * 0.25
+-    }
+-}
+ fn sigmoid(x: f32) -> f32 {
+     1. / (1. + (-x).exp())
+ }
+@@ -494,7 +460,30 @@ impl Layer<'_> {
+         let w = &self.w.matrices[&format!("{}{k}.input_mix_weight_up.weight", self.prefix)];
+         let post = |i: usize, base: usize, part: &mut [f32]| {
+             let hs = &h[i][base..base + part.len()];
+-            mix_gate_post(part, hs);
++            #[cfg(target_feature = "avx512f")]
++            {
++                unsafe {
++                    use std::arch::x86_64::*;
++                    let q = _mm512_set1_ps(0.25);
++                    let n16 = part.len() & !15;
++                    let mut idx = 0;
++                    while idx < n16 {
++                        let vv = _mm512_loadu_ps(part.as_ptr().add(idx));
++                        let vh = _mm512_loadu_ps(hs.as_ptr().add(idx));
++                        let res = _mm512_mul_ps(_mm512_mul_ps(sigmoid_ps_512(vv), vh), q);
++                        _mm512_storeu_ps(part.as_mut_ptr().add(idx), res);
++                        idx += 16;
++                    }
++                    for idx in n16..part.len() {
++                        part[idx] = sigmoid(part[idx]) * hs[idx] * 0.25;
++                    }
++                }
++                return;
++            }
++            #[cfg(not(target_feature = "avx512f"))]
++            for (v, &h) in part.iter_mut().zip(hs) {
++                *v = sigmoid(*v) * h * 0.25
++            }
+         };
+         let gates: [V; N] = if N == 1 {
+             std::array::from_fn(|i| {
+@@ -1242,12 +1231,6 @@ impl Decoder {
+                 g.select_nth_unstable_by(8, |&a, &b| scores[b].total_cmp(&scores[a]));
+                 g.truncate(8);
+                 g.retain(|id| !self.caches[i].lru.iter().any(|e| e.id == *id));
+-                // A GPU-resident hit never needs a disk lane. Filter before
+-                // ranking so the limited lookahead is spent on cold experts.
+-                #[cfg(target_feature = "avx512vnni")]
+-                if let Some(hot) = layer.dx.as_deref().and_then(|dx| dx.hot.as_ref()) {
+-                    g.retain(|&id| !hot.contains(i, id));
+-                }
+                 g.sort_unstable_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+                 g.truncate(if stats.joint { lookahead } else { 2 });
+                 stats.predict_ms += before.elapsed().as_secs_f64() * 1000.;
+@@ -1569,23 +1552,6 @@ mod tests {
+         }
+     }
+ 
+-    #[test]
+-    fn mix_gate_bits_ignore_worker_boundaries() {
+-        let values: Vec<_> = (0..2048).map(|i| (i as f32 - 1024.) / 71.).collect();
+-        let h: Vec<_> = (0..2048).map(|i| (i % 31) as f32 / 11. - 1.).collect();
+-        let mut expected = values.clone();
+-        mix_gate_post(&mut expected, &h);
+-        for size in (1..=33).chain([128, 171, 205, 256, 342]) {
+-            let mut actual = values.clone();
+-            for (part, hs) in actual.chunks_mut(size).zip(h.chunks(size)) {
+-                mix_gate_post(part, hs);
+-            }
+-            for (a, b) in actual.iter().zip(&expected) {
+-                assert_eq!(a.to_bits(), b.to_bits(), "worker slice {size}");
+-            }
+-        }
+-    }
+-
+     #[test]
+     fn router_resolves_equal_logits_by_id() {
+         let mut scores = vec![0.; 256];
+diff --git a/aios-inference-lab/src/host/qwen4/mod.rs b/aios-inference-lab/src/host/qwen4/mod.rs
+index 5d15d1d..6aa4ca1 100644
+--- a/aios-inference-lab/src/host/qwen4/mod.rs
++++ b/aios-inference-lab/src/host/qwen4/mod.rs
+@@ -44,7 +44,11 @@ pub fn run(args: Vec<String>) {
+         root,
+         matches!(
+             args[1].as_str(),
+-            "pack-mtp" | "verify-mtp" | "pack-mtp-q4" | "verify-mtp-q4" | "repack-mtp-q4-16"
++            "pack-mtp"
++                | "verify-mtp"
++                | "pack-mtp-q4"
++                | "verify-mtp-q4"
++                | "repack-mtp-q4-16"
+         ),
+     );
+     match args[1].as_str() {
+@@ -161,31 +165,16 @@ pub fn run(args: Vec<String>) {
+                     .min(cap)
+             });
+             assert!(cap <= if force_q4 { 256 } else { 96 });
+-            let cap = if let Ok(request) = std::env::var("AIOS_LAB_Q8_SLOTS") {
+-                assert!(
+-                    waves && !force_q4 && residual_dir.is_none() && !columns && mixed.is_none()
+-                );
+-                assert!(
+-                    std::env::var_os("AIOS_CPU_EXPERT_MIB").is_none(),
+-                    "set either a slot count or an expert memory limit"
+-                );
+-                let requested = request.parse::<usize>().expect("expert slots");
++            let cap = if let Ok(request)=std::env::var("AIOS_LAB_Q8_SLOTS"){
++                assert!(waves && !force_q4 && residual_dir.is_none() && !columns && mixed.is_none());
++                let requested=request.parse::<usize>().expect("expert slots");
+                 assert!((8..=144).contains(&requested));
+-                let available = crate::host::working_set::memory_status().unwrap().available;
+-                let budget = available.saturating_sub(7 << 30)
+-                    / (40 * (expert::GATE + expert::DOWN + 8192) as u64);
+-                eprintln!(
+-                    "requested_slots={requested} available_mib={} slot_budget={budget}",
+-                    available >> 20
+-                );
+-                assert!(
+-                    budget >= requested as u64,
+-                    "insufficient memory for requested CPU slots"
+-                );
++                let available=crate::host::working_set::memory_status().unwrap().available;
++                let budget=available.saturating_sub(7<<30) / (40 * (expert::GATE+expert::DOWN+8192) as u64);
++                eprintln!("requested_slots={requested} available_mib={} slot_budget={budget}",available>>20);
++                assert!(budget>=requested as u64, "insufficient memory for requested CPU slots");
+                 requested
+-            } else {
+-                cap
+-            };
++            }else{cap};
+             crate::host::adaptive::reset_projection_stats();
+             let depth = std::env::var("AIOS_CPU_DRAFT_MAX")
+                 .map_or(4, |s| s.parse::<usize>().expect("draft depth"));
+@@ -249,32 +238,21 @@ pub fn run(args: Vec<String>) {
+                 assert!(joint_waves && !force_q4, "Q8 mmap requires Q8 joint waves");
+                 decoder.w.map_main_experts();
+             }
+-            let key = if force_q4 {
+-                "AIOS_Q4_DX12"
+-            } else {
+-                "AIOS_LAB_Q8_DX12"
+-            };
++            let key = if force_q4 { "AIOS_Q4_DX12" } else { "AIOS_LAB_Q8_DX12" };
+             let dx_mode = std::env::var(key).unwrap_or_else(|_| "off".into());
+-            if std::env::var_os("AIOS_LAB_HOT_PROFILE").is_some() {
+-                assert!(joint_waves && !force_q4 && residual.is_none() && dx_mode == "head");
++            if std::env::var_os("AIOS_LAB_HOT_PROFILE").is_some(){
++                assert!(joint_waves && !force_q4 && residual.is_none() && dx_mode=="head");
++                assert!(matches!(std::env::var("AIOS_LAB_Q8_LOOKAHEAD").as_deref(),Err(_)|Ok("0")));
+             }
+             if !matches!(dx_mode.as_str(), "0" | "off") {
+-                assert!(
+-                    joint_waves && cfg!(target_feature = "avx512vnni"),
+-                    "DX12 requires native VNNI and joint waves"
+-                );
++                assert!(joint_waves && cfg!(target_feature = "avx512vnni"),
++                    "DX12 requires native VNNI and joint waves");
+                 if force_q4 {
+-                    assert!(
+-                        q8::q4_stripe16_enabled()
+-                            && decoder.w.mapped_experts()
+-                            && residual.is_none(),
+-                        "DX12 Q4 requires Stripe16, mmap, no residual"
+-                    );
++                    assert!(q8::q4_stripe16_enabled() && decoder.w.mapped_experts() && residual.is_none(),
++                        "DX12 Q4 requires Stripe16, mmap, no residual");
+                 } else {
+-                    assert!(
+-                        dx_mode == "head" && q8::vnni_mode() == q8::VnniMode::Q16,
+-                        "Q8 DX12 requires head mode and Q16 activations"
+-                    );
++                    assert!(dx_mode == "head" && q8::vnni_mode() == q8::VnniMode::Q16,
++                        "Q8 DX12 requires head mode and Q16 activations");
+                 }
+                 #[cfg(target_feature = "avx512vnni")]
+                 {
+@@ -315,16 +293,11 @@ pub fn run(args: Vec<String>) {
+                     retain_corrections,
+                     start,
+                 );
+-                if let Some(path) = std::env::var_os("AIOS_LAB_ROUTES_OUT") {
+-                    let mut f = File::create_new(path).expect("new route profile path");
+-                    let counts = COUNTS.get().expect("empty calibration").lock().unwrap();
+-                    for row in counts.iter() {
+-                        writeln!(
+-                            f,
+-                            "{}",
+-                            row.iter().map(u64::to_string).collect::<Vec<_>>().join(" ")
+-                        )
+-                        .unwrap();
++                if let Some(path)=std::env::var_os("AIOS_LAB_ROUTES_OUT"){
++                    let mut f=File::create_new(path).expect("new route profile path");
++                    let counts=COUNTS.get().expect("empty calibration").lock().unwrap();
++                    for row in counts.iter(){
++                        writeln!(f,"{}",row.iter().map(u64::to_string).collect::<Vec<_>>().join(" ")).unwrap();
+                     }
+                 }
+                 return;
+@@ -384,7 +357,9 @@ pub fn run(args: Vec<String>) {
+                     .load_mtp(root, Path::new(&std::env::var_os("AIOS_Q4_MTP").unwrap()));
+             }
+             if use_mtp
+-                && (force_q4 || auto || std::env::var("AIOS_CPU_PACK_DRAFT").as_deref() == Ok("1"))
++                && (force_q4
++                    || auto
++                    || std::env::var("AIOS_CPU_PACK_DRAFT").as_deref() == Ok("1"))
+             {
+                 decoder.draft_head = if q8::q4_stripe16_enabled() {
+                     None
+@@ -884,16 +859,11 @@ fn train(d: &mut model::Decoder, t: &mut Trainer, ids: &mut Vec<usize>, limit: u
+     );
+ }
+ 
+-static COUNTS: std::sync::OnceLock<std::sync::Mutex<Vec<[u64; 256]>>> = std::sync::OnceLock::new();
+-fn observe_routes(layer: usize, routes: &[Vec<usize>]) {
++static COUNTS: std::sync::OnceLock<std::sync::Mutex<Vec<[u64;256]>>> = std::sync::OnceLock::new();
++fn observe_routes(layer:usize,routes:&[Vec<usize>]){
+     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+-    if *ENABLED.get_or_init(|| std::env::var_os("AIOS_LAB_ROUTES_OUT").is_some()) {
+-        let mut counts = COUNTS
+-            .get_or_init(|| std::sync::Mutex::new(vec![[0; 256]; 40]))
+-            .lock()
+-            .unwrap();
+-        for &id in routes.iter().flatten() {
+-            counts[layer][id] += 1;
+-        }
++    if *ENABLED.get_or_init(||std::env::var_os("AIOS_LAB_ROUTES_OUT").is_some()){
++        let mut counts=COUNTS.get_or_init(||std::sync::Mutex::new(vec![[0;256];40])).lock().unwrap();
++        for &id in routes.iter().flatten(){counts[layer][id]+=1;}
+     }
+ }
+diff --git a/aios-inference-lab/src/host/qwen4/dx12/hot.rs b/aios-inference-lab/src/host/qwen4/dx12/hot.rs
+index d84e7e0..9df202a 100644
+--- a/aios-inference-lab/src/host/qwen4/dx12/hot.rs
++++ b/aios-inference-lab/src/host/qwen4/dx12/hot.rs
+@@ -32,7 +32,7 @@ pub(in crate::host::qwen4) struct Worker {
+     wait: f64,
+ }
+ fn plan(data: &str, k: usize) -> Vec<[u8; 256]> {
+-    assert!((1..=42).contains(&k));
++    assert!((1..=36).contains(&k));
+     let layers: Vec<_> = data
+         .lines()
+         .map(|line| {
+@@ -87,12 +87,6 @@ impl Worker {
+             .spawn(move || {
+                 let start = Instant::now();
+                 let (mut engine, cache) = Engine::open("worker");
+-                let room = unsafe { (engine.room)(engine.ctx) };
+-                eprintln!("hot_room_mib={}", room >> 20);
+-                assert!(
+-                    room >= (135 * k + 128) << 20,
+-                    "insufficient local D3D12 memory budget"
+-                );
+                 let keys: Vec<[i32; 2]> = files
+                     .iter()
+                     .zip(&layout)
+@@ -122,7 +116,6 @@ impl Worker {
+                     135 * k,
+                     start.elapsed().as_secs_f64() * 1e3
+                 );
+-                unsafe { (engine.seal)(engine.ctx) };
+                 ready.send(()).unwrap();
+                 let mut busy = 0.0;
+                 for request in rx {
+@@ -247,34 +240,6 @@ impl Drop for Worker {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    #[test]
+-    #[should_panic(expected = "empty calibration layer")]
+-    fn rejects_empty_layer() {
+-        let row = vec!["0"; 256].join(" ");
+-        plan(&vec![row; 40].join("\n"), 24);
+-    }
+-
+-    #[test]
+-    #[should_panic]
+-    fn rejects_wrong_layer_count() {
+-        let row = vec!["1"; 256].join(" ");
+-        plan(&vec![row; 39].join("\n"), 24);
+-    }
+-
+-    #[test]
+-    fn capacity_is_per_layer() {
+-        let mut rows = Vec::new();
+-        for layer in 0..40 {
+-            let mut row = vec!["1"; 256];
+-            row[255 - layer] = "8";
+-            rows.push(row.join(" "));
+-        }
+-        for (layer, map) in plan(&rows.join("\n"), 42).iter().enumerate() {
+-            assert_eq!(map[255 - layer], 0);
+-            assert_eq!(map.iter().filter(|&&slot| slot != u8::MAX).count(), 42);
+-        }
+-    }
+-
+     #[test]
+     fn stable_ranking_preserves_global_expert_ids() {
+         let mut counts = vec!["1"; 256];
+diff --git a/aios-inference-lab/src/host/qwen4/dx12/mod.rs b/aios-inference-lab/src/host/qwen4/dx12/mod.rs
+index a2956e3..29343c1 100644
+--- a/aios-inference-lab/src/host/qwen4/dx12/mod.rs
++++ b/aios-inference-lab/src/host/qwen4/dx12/mod.rs
+@@ -33,8 +33,6 @@ pub(super) struct Engine {
+     lib: Ptr,
+     ctx: Ptr,
+     run: Run,
+-    room: unsafe extern "C" fn(Ptr) -> usize,
+-    seal: unsafe extern "C" fn(Ptr),
+     destroy: unsafe extern "C" fn(Ptr),
+     keys: HashMap<String, i32>,
+     pub(super) attention: bool,
+@@ -100,9 +98,6 @@ impl Engine {
+             }
+             engine.layers.push(keys);
+         }
+-        if engine.full_q8 {
+-            unsafe { (engine.seal)(engine.ctx) };
+-        }
+         if let Ok(profile) = std::env::var("AIOS_LAB_HOT_PROFILE") {
+             assert!(engine.full_q8 && mode == "head");
+             engine.hot = Some(hot::Worker::new(w, &profile, engine.verify));
+@@ -146,8 +141,6 @@ impl Engine {
+             lib,
+             ctx,
+             run: sym!("dx_run_v3", Run),
+-            room: sym!("dx_room", unsafe extern "C" fn(Ptr) -> usize),
+-            seal: sym!("dx_seal", unsafe extern "C" fn(Ptr)),
+             destroy: sym!("dx_destroy", unsafe extern "C" fn(Ptr)),
+             keys: HashMap::new(),
+             attention: mode != "head",
+diff --git a/aios-inference-lab/src/host/qwen4/dx12/backend.cpp b/aios-inference-lab/src/host/qwen4/dx12/backend.cpp
+index 4daaffa..123400c 100644
+--- a/aios-inference-lab/src/host/qwen4/dx12/backend.cpp
++++ b/aios-inference-lab/src/host/qwen4/dx12/backend.cpp
+@@ -19,7 +19,6 @@ static void check(HRESULT hr) {
+     }
+ }
+ struct Backend {
+-    ComPtr<IDXGIAdapter3> local;
+     ComPtr<ID3D12Device> dev;
+     ComPtr<ID3D12CommandQueue> queue;
+     ComPtr<ID3D12CommandAllocator> alloc;
+@@ -51,7 +50,6 @@ struct Backend {
+         check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+         ComPtr<IDXGIAdapter1> adapter;
+         check(factory->EnumAdapterByGpuPreference(0,DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,IID_PPV_ARGS(&adapter)));
+-        check(adapter.As(&local));
+         DXGI_ADAPTER_DESC1 desc={};
+         check(adapter->GetDesc1(&desc));
+         if(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) throw E_FAIL;
+@@ -121,16 +119,8 @@ API Backend* dx_create(){
+     catch(...){ delete b; return nullptr; }
+ }
+ API void dx_destroy(Backend* b){ delete b; }
+-// Keep one staging buffer only while uploading the permanent Q8 weights.
+-API size_t dx_room(Backend* b){
+-    DXGI_QUERY_VIDEO_MEMORY_INFO info={};
+-    if(FAILED(b->local->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info))
+-        || info.Budget<=info.CurrentUsage)return 0;
+-    return size_t(info.Budget-info.CurrentUsage);
+-}
+-API void dx_seal(Backend* b){b->upload.Reset();}
+ API int dx_cache(Backend* b,const void* src,size_t n){
+-    if(!b->upload || !n || n>576*Backend::MiB) return -1;
++    if(!n || n>576*Backend::MiB) return -1;
+     try {
+         Buffer w=b->buffer(n,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
+         constexpr size_t chunk=288*Backend::MiB;
+@@ -168,7 +158,6 @@ API int dx_run_v3(Backend* b,int key,const unsigned char* const* slices,unsigned
+         auto w=b->upload.Get();
+         D3D12_RANGE empty={0,0};
+         if(key<0){
+-            if(!w)return -1;
+             void* dst=nullptr;
+             check(w->Map(0,&empty,&dst));
+             for(unsigned i=0;i<count;++i)

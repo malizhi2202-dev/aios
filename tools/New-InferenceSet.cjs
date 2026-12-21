@@ -113,6 +113,134 @@ function question(scene, style) {
     }
   }
   const valid = options.filter(q => Buffer.byteLength(q)<=128 && !seen.has(normalize(q)));
+  // Extend an exhausted pool without changing any previously valid draws.
+  if (!valid.length && name === '科普' && style === 'medium') {
+    for (const prompt of [
+      '为什么一杯冰水放在桌上，杯子外面会有小水珠？',
+      '给小学生解释纸飞机为什么会滑翔，附一个对比实验。',
+      '为什么山谷里能听到回声，开阔草地上却很难听到？',
+      '自行车反光片没有电池，晚上为什么看起来很亮？',
+      '怎么用手电筒和纸板演示影子的大小变化？',
+      '海边白天为什么常有风吹向陆地？用两句话解释。',
+    ]) {
+      if (Buffer.byteLength(prompt)<=128 && !seen.has(normalize(prompt))) valid.push(prompt);
+    }
+  }
+  if (!valid.length && name === '图表' && style === 'medium') {
+    for (const prompt of [
+      '两个城市人口相差很大，怎样画图比较人均用水量？',
+      '一周的气温记录缺了周三，折线图怎样标明缺测？',
+      '用图展示公交车到站时间的波动，如何突出迟到的班次？',
+      '某饼图各项合计超过百分之百，先排查哪些问题？',
+      '如何让色觉障碍读者也能区分图上的三条路线？',
+      '想比较不同年级的阅读时长分布，推荐一种图并说明理由。',
+    ]) {
+      if (Buffer.byteLength(prompt)<=128 && !seen.has(normalize(prompt))) valid.push(prompt);
+    }
+  }
+  if (!valid.length && name === '编程' && style === 'brief') {
+    for (const prompt of [
+      'Why does zip stop at the shorter list in Python?',
+      'Show a stable sort of tasks by priority.',
+      'How can I count empty lines while streaming a file?',
+      'When should a Python function return None?',
+      'Explain shallow copy with a nested list.',
+      'How do I remove duplicates and preserve order?',
+    ]) {
+      if (Buffer.byteLength(prompt)<=128 && !seen.has(normalize(prompt))) valid.push(prompt);
+    }
+  }
+  if (!valid.length && name === '网络' && style === 'medium') {
+    for (const prompt of [
+      '视频通话有回声又卡顿，如何分别判断声音和网络问题？',
+      '同一个网站手机能打开，电脑打不开，先检查哪两项？',
+      '搬家后书房的无线网络总断线，怎样定位信号盲区？',
+      '家里两个人同时上传视频，游戏延迟突然变高，为什么？',
+      '网页改版后仍显示旧图片，如何判断是浏览器缓存还是服务器的问题？',
+    ]) {
+      if (Buffer.byteLength(prompt)<=128 && !seen.has(normalize(prompt))) valid.push(prompt);
+    }
+  }
+  if (!valid.length && name === '教学' && style === 'medium') {
+    for (const prompt of [
+      '如何用折纸向小学生演示两个分数大小相同？',
+      '学生能背公式却不会解题，怎样安排一次课堂练习？',
+      '小组讨论时只有一个人在说话，老师怎样引导其他人参与？',
+      '给听不懂抽象概念的学生设计一个学习浮力的小实验。',
+      '如何用一道课末小测判断学生是否理解平均数？',
+    ]) {
+      if (Buffer.byteLength(prompt)<=128 && !seen.has(normalize(prompt))) valid.push(prompt);
+    }
+  }
+  if (!valid.length && name === '环保' && style === 'medium') {
+    for (const prompt of [
+      '学校食堂想减少剩饭，怎样记录一周的浪费情况？',
+      '缺水的社区花园怎么给植物浇水更省水？',
+      '小区回收桶总有人投错，怎样改进分类提示？',
+      '周末市集要减少一次性餐具，怎样设计归还流程？',
+      '办公室想减少空调耗电，该从哪些习惯开始改？',
+    ]) {
+      if (Buffer.byteLength(prompt)<=128 && !seen.has(normalize(prompt))) valid.push(prompt);
+    }
+  }
+  if (!valid.length && name === '运动' && style === 'medium') {
+    for (const prompt of [
+      '四支球队打单循环赛，只有一块场地，怎么安排对阵顺序？',
+      '社区接力赛有两名计时员，遇到读数不一致该怎么记录？',
+      '羽毛球社只有两块场地，十二位同学怎样轮换双打？',
+      '下雨后篮球社改在教室活动，设计一个战术讨论游戏。',
+      '怎样给盲人观众用两句话解说一次足球角球配合？',
+    ]) {
+      if (Buffer.byteLength(prompt)<=128 && !seen.has(normalize(prompt))) valid.push(prompt);
+    }
+  }
+  if (!valid.length && name === '办公' && style === 'medium') {
+    for (const prompt of [
+      '会议结论经常没人跟进，怎样改进纪要里的任务栏？',
+      '团队共享文件夹里有三个终稿，怎样统一版本命名？',
+      '办公室有两台共用投影仪，借用登记表需要哪些字段？',
+      '跨时区同事无法同时参会，如何收集大家对议案的意见？',
+      '两场培训预订了同一间会议室，写一条协调消息。',
+    ]) {
+      if (Buffer.byteLength(prompt)<=128 && !seen.has(normalize(prompt))) valid.push(prompt);
+    }
+  }
+  if (!valid.length && name === '排障' && style === 'medium') {
+    for (const prompt of [
+      '打印机能打测试页，电脑发出的任务却一直排队，先查什么？',
+      '视频会议里只有我听不到声音，如何逐步检查输出设备？',
+      '相机能看到照片，插到电脑上却找不到文件，怎样排查？',
+      '鼠标在桌面上偶尔跳动，如何判断是不是垫子的问题？',
+      '显示器接上笔记本后提示无信号，怎样区分线缆和设置问题？',
+      '一个表格在两台电脑上显示的日期不同，应该检查哪些设置？',
+    ]) {
+      if (Buffer.byteLength(prompt)<=128 && !seen.has(normalize(prompt))) valid.push(prompt);
+    }
+  }
+  if (!valid.length && name === '网络' && style === 'medium') {
+    for (const prompt of [
+      '家里换了路由器，旧打印机连不上无线网络，该查哪些设置？',
+      '电脑插网线比用无线网络慢，怎样找出原因？',
+      '同一个视频每天晚上都要缓冲，怎样记录网络状况供排查？',
+      '手机连接公共无线网络却没跳出登录页，先检查什么？',
+      '家里有访客要上网，如何让他们无法访问共享文件？',
+      '两台电脑传文件忽快忽慢，怎样区分磁盘和网络的影响？',
+    ]) {
+      if (Buffer.byteLength(prompt)<=128 && !seen.has(normalize(prompt))) valid.push(prompt);
+    }
+  }
+  if (!valid.length && name === '园艺' && style === 'medium') {
+    for (const prompt of [
+      '阳台只有上午有阳光，香草盆栽该怎样摆放？',
+      '两盆番茄同时播种却长得不一样，怎么记录条件找原因？',
+      '准备出门一周，怎样提前测试花盆的自动吸水装置？',
+      '旧花盆底部总积水，换盆前要检查哪些地方？',
+      '想把一株薄荷分给三位朋友，怎样分株和养护？',
+      '小院里的落叶怎样做成腐叶土，什么时候能用？',
+    ]) {
+      if (Buffer.byteLength(prompt)<=128 && !seen.has(normalize(prompt))) valid.push(prompt);
+    }
+  }
   if (!valid.length) throw Error('expand '+name+'/'+style+' bank');
   const q = pick(valid);
   seen.add(normalize(q));

@@ -48,6 +48,81 @@ node tools/experiments.cjs --check
 | --- | --- | --- | --- | --- | --- |
 | [0055-06](inference-sets/records/0055-gguf-fresh/README.md) | Qwen3 CPU | 新题 06 | 诊断 | 0.6B 首次单路 176.04 t/s，512/512 一致 | 同进程 |
 | [0055-4](inference-sets/records/0055-gguf-fresh/README.md) | Qwen3 CPU | 新题 4 | 诊断 | 4B + 0.6B 草稿首次单路 19.44 t/s，512/512 一致 | 同进程 |
+| [CACHE-TRIM-0037](records/cache-trim-0037/README.md) | 35B 混合 | 0037 按现有策略精简未加载的文件 | 已采用 | 对照 0065 单路和 8 路各 32 题，1024 个输出 token 全部匹配，移除 7.64 GiB | 当前 policy 专用，变更需重建完整缓存 |
+| [CACHE-CLEANUP-RUST-R1-4B](records/cache-cleanup-rust-r1-4b/README.md) | 工作区清理 | Rust 调试缓存、R1 重复盘、4B GGUF 副本 | 已采用 | 释放空间实测 11.43 GiB。R1 独立文件已试还原，4B 启动脚本路径及文件摘要已核对 | 未启动推理或来宾，按需恢复旧 R1 盘 |
+| [CACHE-CLEANUP-0034-0036](records/cache-cleanup-0034-0036/README.md) | 35B 缓存 | 用户确认清理旧列布局与双精度中间权重 | 已采用 | 释放 41.529 GiB，保留校验清单及 0037 运行权重 | 复跑 0034 列布局、0036 或重新打包 0037 前需重建相应缓存 |
+| [0082-REPEAT](inference-sets/records/0082-q8-ple-repeat/README.md) | 35B DX12 | 0082 首次原题复跑预填充期间监控中断后独立复测 | 未复现 | 0081 组合 E 全 32 题逐步一致，29 号首字 1.303 秒，生成 15.45 token/s，PLE 0.74 ms/token | 首次异常记录保留，两次均不计入新题排名 |
+| [0082-WARM](inference-sets/records/0082-q8-ple/README.md) | 35B DX12 | 读取接近时补测 A3→D3，反向用 D2→A2 | 不采用 | 256 组 14.74→14.83，反序 +0.74%、正序 +0.41%。两组各 5/8 长题变慢，去掉 1 号合并 −0.24% | 投影耗时 −1.89%，默认关。逐题分析舍入断言已修正，未改结果 |
+| [0082-PLE](inference-sets/records/0082-q8-ple/README.md) | 35B DX12 | 拆解 PLE 查表、文件读取、K/V 投影和后处理 | 已采用 | 仅实验计时，默认关。0081 原题 E 两轮输出一致，29 号生成 PLE 3.46、0.74 ms/token。首次首字阶段监控中断，独立复跑 | 历史 16.98 未复现，额外时间 85% 集中在第 30 至 49 步，根因未定 |
+| [0082-QUAD](inference-sets/records/0082-q8-ple/README.md) | 35B DX12 | 全 Q8 单路 256 上限独立复测四行线性输入投影 | 不采用 | 园艺题池耗尽后补题原种子重试。8 长 24 短 ADDA 输出一致，长答 13.97→14.68，正序 +9.29%、反序 +0.74% | 首轮表读取相差 2.47 ms/token，不能归因于投影，另见 0082-WARM |
+| [0081-REUSE](inference-sets/records/0081-q8-combined/README.md) | 35B DX12 | 全 Q8 单路独立长答复核跳过提示快照并复用缓冲 | 实验保留 | A→C 首字 −10.29%，混排含输入 +2.88%，长答生成 14.63→14.65 | 256 组正序 −1.60%，默认关 |
+| [0081-QUAD](inference-sets/records/0081-q8-combined/README.md) | 35B DX12 | 四行线性输入投影独立长答复测 | 实验保留 | A→D 长答 14.63→14.84，256 组正反 +1.20% 和 +2.03% | 128 组反序 −0.83%，默认关 |
+| [0081-BOTH](inference-sets/records/0081-q8-combined/README.md) | 35B DX12 | 回滚缓冲复用与四行线性投影组合 | 不采用 | ACDEEDCA 输出一致，A→E 首字 −11.30%，长答 −2.56%，256 组 −3.91% | 29 号 PLE 首次波动，去掉该题 256 组仍 −1.38%，默认关 |
+| [0080-SKIP](inference-sets/records/0080-q8-reuse/README.md) | 35B DX12 | 复核 0079 单独跳过提示词快照 | 实验保留 | 全 Q8 单路 A→B 首字 −11.05%，生成 14.25→14.02 | 复现退步，默认关 |
+| [0080-REUSE](inference-sets/records/0080-q8-reuse/README.md) | 35B DX12 | 跳过提示词快照并跨请求复用回滚缓冲 | 实验保留 | B→C 生成 +2.34%，A→C 首字 −10.70%，含输入 +5.47%，生成 +0.69% | 相对 A 反序生成 −1.96%，保留 240 MiB，默认关 |
+| [0080-QUAD](inference-sets/records/0080-q8-reuse/README.md) | 35B DX12 | 仅线性注意力输入投影四行共享激活 | 实验保留 | A→D 投影 10.80→10.48 ms/token，生成 14.25→14.52，正反 +3.71% 和 +0.09%，逐题相同 | 通过本批筛选，反序差异小，长答待测，默认关 |
+| [0079-UNDO](inference-sets/records/0079-q8-undo/README.md) | 35B DX12 | 分块预填充跳过已知位置的回滚副本 | 实验保留 | 32 新题 ABBA 平均首字 1.139→1.010 秒，含输入 +4.14%，生成 14.30→13.98，逐题一致 | 生成 −2.28%，默认关。首次达到新草稿深度时延迟升高，复用缓冲区后再测 |
+| [0078-CORE](inference-sets/records/0078-q8-timing/README.md) | 35B DX12 | 分阶段计时主模型注意力、投影、状态、混合及等待 | 诊断 | 32 题关开开关 13.54→13.78，方向不一致。生成投影 18.48、冷读等待 9.34 ms/token，首字前快照 83.68 ms/题 | 输出一致，AIOS_LAB_CORE_STATS 默认关，不计提速 |
+| [0077-TRACE](inference-sets/records/0077-q8-stage/README.md) | 35B DX12 | 采集按序分阶段 CPU 专家路由，校验 LRU 回放 | 诊断 | 初版漏记公共头，首题 668 对 477。补录 40 层初态后 19,720 条路由逐题回放一致 | 仅校准，不计速度 |
+| [0077-PLAN](inference-sets/records/0077-q8-stage/README.md) | 35B DX12 | 预填充与生成分别选择保护名额 | 诊断 | 0075 分半校准 25 组，选 64/32，首字前未命中 5484→5182，生成 4591→4588 | 离线重算全部 32 题的排名后冻结 |
+| [0077-STAGE](inference-sets/records/0077-q8-stage/README.md) | 35B DX12 | 全 Q8 分阶段保护热点 CPU 专家 | 实验保留 | 32 题 ABBA 13.33→13.69，配对 +2.02% 和 +3.41%，生成未命中 −1.88%，输出一致 | 首测通过，复核顺序 |
+| [0077-ORDER](inference-sets/records/0077-q8-stage/README.md) | 35B DX12 | 相同 32 题反转顺序 BAAB 复核波动 | 实验保留 | BAAB 13.65→13.55，八轮 13.49→13.62（+0.97%），冷读等待 10.08→9.95 ms/token，逐题输出一致 | 反序 −0.75%，默认关，先分解非 MoE 开销 |
+| [0076-PLAN](inference-sets/records/0076-q8-slots/README.md) | 35B DX12 | 固定 CPU 3840 槽，按历史路由调整各层容量 | 诊断 | 0066 表静态未覆盖量 19133→17744，−7.26%，通过筛选 | 非 LRU 实测 |
+| [0076-SLOTS](inference-sets/records/0076-q8-slots/README.md) | 35B DX12 | 固定总量按层分配 CPU 专家缓存 | 实验保留 | 首轮 ABBA 13.79→14.78，生成未命中 +2.10%，输出一致 | 未通过未命中条件，末轮基线偏低，复核顺序 |
+| [0076-ORDER](inference-sets/records/0076-q8-slots/README.md) | 35B DX12 | 0076 同题反转运行顺序 BAAB | 不采用 | 反序 14.07→13.79，八轮 13.93→14.27，生成未命中 +2.10%，逐题相同 | AIOS_LAB_LAYER_SLOTS 默认关，分阶段校准后再测 |
+| [0075-VERIFY](inference-sets/records/0075-q8-hits/README.md) | 35B DX12 | 全 Q8 命中 gate/up 并行逐位复算 | 诊断 | 历史四题 2,152 个向量、4,407,296 个标量逐位一致，输出及停止原因匹配 | AIOS_LAB_PAIR_HITS=verify 仅用于复算 |
+| [0075-HITS](inference-sets/records/0075-q8-hits/README.md) | 35B DX12 | 全 Q8 命中小批次 gate/up 并行 | 不采用 | ABBA 13.83→13.37，命中 11.87→10.97，冷读等待 10.38→11.31 ms/token，输出一致 | 单路默认关，改善读取重叠后再测 |
+| [0074-VERIFY](inference-sets/records/0074-q8-moe/README.md) | 35B DX12 | 全 Q8 冷专家逐位校验 | 诊断 | 首次启动脚本误判复算类型，修复后重跑。两次各 294 次全向量一致，历史四题一致 | AIOS_LAB_COLD_ROWS=verify 不计速度 |
+| [0074-MOE](inference-sets/records/0074-q8-moe/README.md) | 35B DX12 | 全 Q8 分解共享专家、缓存命中、未命中计算与等待 | 诊断 | 单路 MoE 32.38 ms/token，命中计算 12.01、冷读等待 10.26 | AIOS_LAB_MOE_STATS=1 |
+| [0074-ROW](inference-sets/records/0074-q8-moe/README.md) | 35B DX12 | 全 Q8 冷专家单任务按行并行 | 不采用 | ABBA 13.36→11.71，首轮两题异常，反向仍 −1.11%，输出一致 | AIOS_LAB_COLD_ROWS 默认关，单任务占比上升后再试 |
+| [0073-VERIFY](inference-sets/records/0073-q8-draft/README.md) | 35B DX12 | 全 Q8 草稿词表逐位复算 | 诊断 | 对照 0068 四题，58 次共 2,375,680 个草稿分数与 CPU 逐位一致，主词表和热点复算通过 | 不计入测速 |
+| [0073-DRAFT](inference-sets/records/0073-q8-draft/README.md) | 35B DX12 | 全 Q8 草稿复用 GPU 主词表 | 实验保留 | 32 题 ABBA 14.278→14.335，正向 +1.82%、反向 −1.01%，草稿耗时 −19.10%，输出一致 | AIOS_LAB_Q8_DRAFT 默认关，减少回读或可重叠后再测 |
+| [0072-LENGTH](inference-sets/records/0072-q8-length/README.md) | 35B DX12 | 全 Q8 首字后才回调，128 及 256 上限独立长答 | 不采用 | 32 题 ABBA 混排 13.73→13.42，128 和 256 各四题 −2.72% 和 −1.43%，输出一致 | 单路默认关，读算队列变化后再试 |
+| [0071-PHASE](inference-sets/records/0071-q8-phase/README.md) | 35B DX12 | 全 Q8 新增首字前后等待统计 | 诊断 | 32 题单路原方式冷专家等待占首字前 23.22%、首字后 11.77% | 保留 AIOS_LAB_PHASE_STATS=1 |
+| [0071-DECODE](inference-sets/records/0071-q8-phase/README.md) | 35B DX12 | 首字后才启用冷专家读完即算 | 实验保留 | ABBA 14.79→14.44，16 上限 −6.20%，64 上限四题 +4.65%，输出一致 | 单路默认关，长答需独立复测 |
+| [0070-FENCE](inference-sets/records/0070-q8-fence/README.md) | 35B DX12 | 全 Q8 热点专家轮询 400 微秒 | 不采用 | 10 线程单路新题 ABBA 13.80→13.51，CPU 时间 +1.73%，四题复算和新题逐 token 一致 | 仅独立实验开关，默认关，队列粒度变化后再试 |
+| [0069-LONG](inference-sets/records/0069-q8-mixed/README.md) | 35B DX12 | 全 Q8 独立长题与连续处理 | 未测 | 0068 冻结版本与 cold68 后的新题已准备，用户打断后转为核对版本沿革，未启动长题 | 保留 mix69 输入和原参数，不能计分 |
+| [0069-ORDER](inference-sets/records/0069-q8-mixed/README.md) | 35B DX12 | 8 路长短混排与按输出上限分组 | 未测 | 已生成输入，未启动 8 路排序对照 | 随 0069-LONG 暂停，不能计分 |
+| [0069-GPU](inference-sets/records/0069-q8-mixed/README.md) | 35B DX12 | 全 Q8 同程序单路 CPU 与 D3D12 热点对照 | 诊断 | 0068 同题同程序，10 线程 96 槽，CPU 6.90、混合 14.40，两轮输出均一致，未复现上轮 15.38 | CPU 异常偏低，历史 0042 为不同题和配置，尚未做版本对照 |
+| [0068-FUSE](inference-sets/records/0068-q8-cold/README.md) | 35B DX12 | 全 Q8 热点混合，冷专家权重就绪即计算 | 实验保留 | 单路短题 15.38→14.97，256 长题 14.51→14.85，输出一致。保持默认关 | 固定 42、96 槽、10 线程，0067-ROOM |
+| [0068-GUARD](inference-sets/records/0068-q8-cold/README.md) | 35B DX12 | 共享读取队列的混合精度与全 Q4 防误启回归 | 诊断 | 0065 题面同精度对照通过，开启开关但无全 Q8 热点时未走新路径 | 混合和全 Q4 各四题，非速度排名 |
+| [0068-WAVE](inference-sets/records/0068-q8-cold/README.md) | 35B DX12 | 全 Q8 读完即算，2/4/8 路同版对照 | 实验保留 | 两轮 2 路 18.90→19.34，4 路 23.67→23.10，8 路 22.61→23.98，跨宽度逐 token 一致 | 8 线程，8 路 8 波全更快，不默认开启 |
+| [0068-THREAD](inference-sets/records/0068-q8-cold/README.md) | 35B DX12 | 全 Q8 8 路固定开启冷专家就绪即算，扫描 8/10/12/16 线程 | 实验保留 | 同题两轮合并 23.98/22.81/25.04/24.04，逐 token 一致 | 12 线程一轮低于 25，另测 0068-T12 |
+| [0068-T12](inference-sets/records/0068-q8-cold/README.md) | 35B DX12 | 全 Q8，8 路 12 线程读完即算开关复核 | 实验保留 | 关闭 23.95，开启 25.51，提升 6.5%。含扫描四轮合并 25.27，输出一致 | 同题三轮过 25，一轮低于 25。8 路建议开启，单路短题仍关闭，待长短混合验证 |
+| [0067-ROOM](inference-sets/records/0067-q8-room/README.md) | 35B DX12 | 全 Q8 启动按 DXGI 预算选择热点专家 | 实验保留 | 固定 42→自动 45，两轮短题 14.63→13.80、长题 13.69→13.88、四路 21.92→21.07。固定 42 单轮 15.22。逐位复算通过，修正检查器对 EOS 的假设 | 0066-ALIGN，本机优先 42，auto 只按启动预算选容量 |
+| [0066-HOT](inference-sets/records/0066-q8-hot/README.md) | 35B DX12 | 全 Q8 每层 24/36 个热点专家和 GPU 词表 | 实验保留 | 88 槽 32 题正反合并 CPU 10.97、36 个热点 13.47，词表单次 10.25。24 个逐位通过 | 原 CPU 冻结，校准 0063，0066 新题生成耗尽补题 |
+| [0066-RAM](inference-sets/records/0066-q8-hot/README.md) | 35B DX12 | 全 Q8 CPU 专家缓存容量 | 诊断 | 112 槽超可用余量，保护拒绝。42 个热点 88→96 槽四题 12.01→12.53，长题单次 11.10→14.52 | 96 槽需关注系统余量和分页 |
+| [0066-PLUS](inference-sets/records/0066-q8-hot/README.md) | 35B DX12 | 42 个热点与 CPU 冷专家预读 | 实验保留 | 96 槽 CPU→混合两轮短题 11.26→13.70，长题 11.78→14.26。开预读长题降至 12.11，不采用 | 同格式输出一致，复算通过，单次启动未摊平 |
+| [0066-THREAD](inference-sets/records/0066-q8-hot/README.md) | 35B DX12 | 全 Q8 256 输出 6/8/10/12/16 线程 | 诊断 | 6/10/12 线程与 8 线程从第 143 个输出分歧，16 线程一致但较慢 | 保留首次失败，跨线程不计入排名 |
+| [0066-WAVE](inference-sets/records/0066-q8-hot/README.md) | 35B DX12 | 全 Q8 8 线程 96 槽每层 42 个热点并发 | 实验保留 | 2/4/8 路 CPU 8.39/10.19/10.21，混合 16.67/21.42/20.19，各宽度输出一致 | 单轮 CPU 偏慢，待反向复核，未达 25 |
+| [0066-ABI](inference-sets/records/0066-q8-hot/README.md) | 35B DX12 | 第二版 DX12 修改后混合精度、全 Q4 四题复算 | 诊断 | 词表 20113920、Q4 词表和末 10 层专家 52277760 个标量逐位一致，输入和输出对照 0065 CPU 一致 | 不计入速度 |
+| [0066-ALIGN](inference-sets/records/0066-q8-hot/README.md) | 35B DX12 | 独立版混合门控分块尾部统一 AVX-512 sigmoid | 实验保留 | 最小测试先失败后通过，第三版 6/8/10/12/16 线程 256 token 与原 8 线程 CPU 全部一致。混合 10 线程两轮合并 14.82，8 线程短题 10.78→13.51 | 仅独立实验版，跨线程同题验证，仍未达 15，混合精度及全 Q4 四题通过 |
+| [0065-MIX](inference-sets/records/0065-lab-formats/README.md) | 35B DX12 | Q8＋局部 Q4 的 CPU 与 GPU 词表 | 实验保留 | 32 题 1 路 12.87→12.88，8 路 16.38→16.72，额外启动成本未摊平，输出一致 | 单轮，生成题库耗尽已保留原种子补题，需质量与反向验证 |
+| [0065-Q4](inference-sets/records/0065-lab-formats/README.md) | 35B DX12 | 独立引擎全 Q4 单路和 8 路正反复测 | 实验保留 | 单路 CPU 22.88、GPU 词表 25.41，CPU 末轮反超。8 路 CPU 41.59、词表加末 10 层 40.89，输出一致 | 不更改默认 |
+| [0064-HEAD](inference-sets/records/0064-dx-q8/README.md) | 35B DX12 | 独立引擎全 Q8 词表投影和组内选词 | 实验保留 | 两道 128 上限 ABBA，11.655→12.032，启动成本增加，75 位置逐位一致，着色器首编失败已修复 | 显式 AIOS_LAB_Q8_DX12=head |
+| [0064-WAVE](inference-sets/records/0064-dx-q8/README.md) | 35B DX12 | 全 Q8 2/4/8 路正反两轮对照 | 不采用 | 纯 CPU 13.63/15.60/14.52，GPU 词表 13.32/15.18/14.13，逐题一致 | 保留 CPU 并发默认 |
+| [0064-BOTH](inference-sets/records/0064-dx-q8/README.md) | 35B DX12 | 全 Q8 GPU 词表加提前读 1 个专家 | 不采用 | 32 题 CPU 10.74/11.36，词表 10.96，组合 11.12 | 处在对照波动范围 |
+| [0063-LAB](inference-sets/records/0063-lab-q8/README.md) | 35B CPU | 从原 CPU 标签只读装配独立引擎 | 已采用 | 原目录与 9337812 无 Git 内容差异，0062 前四题输入输出与停止原因一致 | SHA2 仅用于校验，独立输出 |
+| [0063-PREF](inference-sets/records/0063-lab-q8/README.md) | 35B CPU | 全 Q8 联合解码预读 1 或 2 个专家 | 实验保留 | 预读 1 个，ABBA 32 题单路 11.23→11.42，全程 5.524→5.528，预读命中 63.6%，无输出差异 | 默认关，2 个仅四题 10.96 |
+| [0063-SLOTS](inference-sets/records/0063-lab-q8/README.md) | 35B CPU | 全 Q8 88 与 96 槽及向量选词单开关 | 不采用 | 四题基线 10.88，96 槽 10.93 多约 1 GiB，向量 11.00 | 仍取 88 槽和标量 |
+| [0062-MAP8](inference-sets/records/0062-cpu-transfer/README.md) | 35B CPU | 全 Q8 按需映射与向量选词 | 不采用 | 4 题 9.41→4.41 t/s，峰值 14.21→20.78 GiB，含首轮缺页 | 仅独立实验版 |
+| [0062-MAPM](inference-sets/records/0062-cpu-transfer/README.md) | 35B CPU | 混合精度按需映射与向量选词 | 不采用 | 4 题 10.31→6.25 t/s，峰值 13.21→21.05 GiB | 保留补偿，未采用映射 |
+| [0062-TOP](inference-sets/records/0062-cpu-transfer/README.md) | 35B CPU | 源自 DX12 的分组选词移植 AVX-512 | 实验保留 | 32 题全 Q8 9.95→10.79，混合 11.74→11.49，全 Q4 两轮方向相反，输出一致 | 0063 独立复核 |
+| [0062-MTP](inference-sets/records/0062-cpu-transfer/README.md) | 35B CPU | 放宽首步置信门槛，主模型照常验证 | 不采用 | Q4 向量版 32 题 24.89→23.11，尝试 275→332，接受 216→236 | 仍取 1.5 |
+| [0061-BUILD](inference-sets/records/0061-dx-tune/README.md) | 35B GPU CPU | 重建后校验三条路径 | 诊断 | 97 通过 30 忽略，三种 GPU 分工投影回算及输出一致 | 0061-SPLIT |
+| [0061-LONG](inference-sets/records/0061-dx-tune/README.md) | 35B GPU CPU | 末 10 层，256 token | 诊断 | 256 解码 20.39 → 23.68，含启动慢 0.64 秒 | 0060，同题双向 |
+| [0061-REPRO](inference-sets/records/0061-dx-tune/README.md) | 35B GPU CPU | 0053 同题 8 路复测 | 诊断 | 预热后本版 CPU 46.47 → 混合 49.15，旧 CPU 48.65 | 0053，同题两轮，未超历史全程 |
+| [0061-PREFIX](inference-sets/records/0061-dx-tune/README.md) | 35B GPU CPU | 公共系统头复用，同题对照 | 诊断 | 8 路全程无前缀 17.28，复用 20.74，首批计开销 | 0061-WIDTH |
+| [0061-HEAD](inference-sets/records/0061-dx-tune/README.md) | 35B GPU CPU | 仅卸载词表，保留 CPU 投影融合 | 实验保留 | 仅词表单路 25.23，8 路 42.50 | 0060-DXHEAD，默认关闭 |
+| [0061-SPLIT](inference-sets/records/0061-dx-tune/README.md) | 35B GPU CPU | 固定分配末段路由专家 | 实验保留 | 末 10 层单路 +10.02%，8 路 +6.35%，反向一轮无优势 | 0060-DX，默认关闭 |
+| [0061-WIDTH](inference-sets/records/0061-dx-tune/README.md) | 35B GPU CPU | 不同并发和线程 | 诊断 | 16 线程 1/2/4/8 路 25.95/33.00/38.99/44.10，32 线程更慢 | 0053，参见 0061-REPRO |
+| [0060-DX](inference-sets/records/0060-gpu-experts/README.md) | 35B GPU | D3D12 流式专家、注意力投影和输出层 | 诊断 | 解码短 11.02 长 9.34，搬运代价大 | 0059，后续 0061 |
+| [0060-DXMIX](inference-sets/records/0060-gpu-experts/README.md) | 35B GPU CPU | D3D12 投影与 CPU 专家 | 诊断 | 短 24.87 长 18.77，均低于 CPU | 0059 |
+| [0060-DXHEAD](inference-sets/records/0060-gpu-experts/README.md) | 35B GPU CPU | D3D12 输出层缩减回读 | 实验保留 | 单轮解码短 26.65 长 22.73，含启动更慢 | 0059，继续 0061 |
+| [0060-FIT](inference-sets/records/0060-gpu-experts/README.md) | 35B GPU | Q4/Q8 纯 GPU 容量 | 诊断 | 主权重 18.35/34.65 GiB 均超出 8151 MiB | 0059 |
+| [0060-STREAM](inference-sets/records/0060-gpu-experts/README.md) | 35B Q4 GPU CPU | GPU 按需计算 40 层路由专家 | 中断 | 检查传输成本和输出 | 0059 |
+| [0060-SPLIT](inference-sets/records/0060-gpu-experts/README.md) | 35B Q4 GPU CPU | GPU 常驻前 8 层专家，其余 CPU | 中断 | 检查启动成本与吞吐 | 0059 |
+| [0060-VERIFY](inference-sets/records/0060-gpu-experts/README.md) | 35B Q4 GPU CPU | 专家向量逐位复核 | 中断 | 对照原生 CPU | 0059 |
 | [0059-GPU12](inference-sets/records/0059-q4-head/README.md) | 35B Q4 CPU GPU | 12 线程卸载输出层 | 实验保留 | 解码 24.13 → 22.81，全程 −5.58%，输出一致 | 0059-THREADS，默认关闭 |
 | [0059-LONG](inference-sets/records/0059-q4-head/README.md) | 35B Q4 CPU GPU | 12 线程连续解码 | 诊断 | 256 token 解码 19.19 → 21.69，含启动无优势 | 0050 固定题 |
 | [0059-REPEAT](inference-sets/records/0059-q4-head/README.md) | 35B Q4 CPU GPU | 8 线程进程内重复 | 中断 | 未启动，需求更正为 GPU 优先 | 0059-LONG |

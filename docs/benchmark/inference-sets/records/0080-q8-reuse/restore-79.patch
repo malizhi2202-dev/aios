@@ -1,0 +1,246 @@
+diff --git a/aios-inference-lab/src/host/qwen4/model.rs b/aios-inference-lab/src/host/qwen4/model.rs
+index e701d4a..1e83c34 100644
+--- a/aios-inference-lab/src/host/qwen4/model.rs
++++ b/aios-inference-lab/src/host/qwen4/model.rs
+@@ -309,50 +309,6 @@ impl Undo {
+ #[derive(Default)]
+ pub struct Cache {
+     lru: VecDeque<Expert>,
+-    // Only the draft cache of a single-stream joint session uses these.
+-    scratch: Vec<Vec<Undo>>,
+-}
+-impl Cache {
+-    pub(super) fn take_scratch(&mut self, depth: usize) -> Vec<Vec<Undo>> {
+-        let slots = std::mem::take(&mut self.scratch);
+-        if slots.len() == 40 && slots.iter().all(|layer| layer.len() == depth) {
+-            slots
+-        } else {
+-            Vec::new()
+-        }
+-    }
+-    pub(super) fn return_scratch(&mut self, mut slots: Vec<Vec<Undo>>) -> usize {
+-        let mut floats = 0;
+-        for save in slots.iter_mut().flatten() {
+-            // Retain capacity only. resize() initializes the logical range
+-            // before the next snapshot, even after a rollback swaps buffers.
+-            save.rec.clear();
+-            save.conv.clear();
+-            save.ple.clear();
+-            floats += save.rec.capacity();
+-        }
+-        self.scratch = slots;
+-        floats * std::mem::size_of::<f32>()
+-    }
+-}
+-#[test]
+-fn recycled_undo_has_capacity_but_no_prior_state() {
+-    let mut cache = Cache::default();
+-    let mut slots: Vec<_> = (0..40).map(|_| vec![Undo::default()]).collect();
+-    let mut prior = State::default();
+-    prior.rec = vec![7.; 32];
+-    prior.conv.push_back(vec![1.]);
+-    prior.ple.push_back(vec![2.]);
+-    slots[0][0].rollback(&mut prior);
+-    assert!(cache.return_scratch(slots) >= 128);
+-    let mut reuse = cache.take_scratch(1);
+-    let save = &mut reuse[0][0];
+-    assert!(save.rec.is_empty() && save.conv.is_empty() && save.ple.is_empty());
+-    assert!(save.rec.capacity() >= 32);
+-    save.rec.resize(32, 0.);
+-    assert_eq!(save.rec, vec![0.; 32]);
+-    cache.return_scratch(reuse);
+-    assert!(cache.take_scratch(2).is_empty());
+ }
+ /// Restrict the two optional weight-sharing sites independently of KV reuse.
+ #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+@@ -582,8 +538,7 @@ impl Layer<'_> {
+             return ks.map(|k| self.batch(k, x));
+         }
+         let ws = ks.map(|k| self.w.matrices[&format!("{}{k}.weight", self.prefix)].as_slice());
+-        q8::batch_fused(self.pool, ws, x.each_ref().map(Vec::as_slice),
+-                        ks[0] == "linear_attn.in_proj_qkv")
++        q8::batch_fused(self.pool, ws, x.each_ref().map(Vec::as_slice))
+     }
+     fn mix<const N: usize>(&mut self, k: &str, x: &[V; N], inject: bool) -> ([V; N], [V; N]) {
+         let scale = self.vector(&format!("{k}.hc_norm.weight"));
+diff --git a/aios-inference-lab/src/host/qwen4/waves/joint.rs b/aios-inference-lab/src/host/qwen4/waves/joint.rs
+index cdfbae1..ff7bf8a 100644
+--- a/aios-inference-lab/src/host/qwen4/waves/joint.rs
++++ b/aios-inference-lab/src/host/qwen4/waves/joint.rs
+@@ -113,18 +113,13 @@ pub(super) fn execute(
+         _ => panic!("AIOS_QWEN4_PREFILL must be 0045 or chunked"),
+     };
+     let undo_depth = if legacy { depth_cap } else { depth_cap.max(4) };
+-    let reuse = std::env::var("AIOS_LAB_RECYCLE_UNDO").as_deref() == Ok("1");
+-    if reuse {
+-        assert!(s.skip_prompt_undo && lanes.len() == 1 && !legacy,
+-                "undo recycling requires single-stream chunked skip-prompt mode");
+-    }
+-    let depth = (undo_depth * lanes.len()).min(15);
+-    let mut undo = if reuse { cache.take_scratch(depth) } else { Vec::new() };
+-    let reused = !undo.is_empty();
+-    if !reused {
+-        undo = (0..40).map(|_| (0..depth).map(|_| Undo::default()).collect()).collect();
+-    }
+-    let quad_before = crate::host::q8::quad_calls();
++    let mut undo: Vec<Vec<Undo>> = (0..40)
++        .map(|_| {
++            (0..(undo_depth * lanes.len()).min(15))
++                .map(|_| Undo::default())
++                .collect()
++        })
++        .collect();
+     if legacy {
+         loop {
+             let mut active: Vec<_> = lanes.iter_mut().filter(|v| v.pos + 1 < v.prompt).collect();
+@@ -383,14 +378,6 @@ pub(super) fn execute(
+             s.moe_ms-e, s.head_ms-h, s.draft_ms-a
+         );
+     }
+-    let quad_calls = crate::host::q8::quad_calls() - quad_before;
+-    if reuse {
+-        let bytes = cache.return_scratch(undo);
+-        println!("recycle={wave} reused={} depth={depth} rec_bytes={bytes}", reused as u8);
+-    }
+-    if quad_calls > 0 {
+-        println!("linear_quad={wave} calls={quad_calls}");
+-    }
+     if let Some(parts) = s.core {
+         parts[0].report(wave, "pre");
+         parts[1].report(wave, "gen");
+diff --git a/tools/Build-Qwen4Dx.cmd b/tools/Build-Qwen4Dx.cmd
+index 64038e8..eb1f71d 100644
+--- a/tools/Build-Qwen4Dx.cmd
++++ b/tools/Build-Qwen4Dx.cmd
+@@ -19,7 +19,6 @@ if /i "%~1"=="stage" set "OUT=output\35-lab-stage"
+ if /i "%~1"=="stage2" set "OUT=output\35-lab-stage2"
+ if /i "%~1"=="timing" set "OUT=output\35-lab-timing"
+ if /i "%~1"=="undo" set "OUT=output\35-lab-undo"
+-if /i "%~1"=="reuse" set "OUT=output\35-lab-reuse"
+ if not exist "%OUT%\release" mkdir "%OUT%\release" || goto :fail
+ if defined VSCMD_VER goto :compile
+   for /f "usebackq tokens=*" %%V in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%V"
+diff --git a/aios-inference-lab/src/host/q8.rs b/aios-inference-lab/src/host/q8.rs
+index 5cd200a..bf3bed6 100644
+--- a/aios-inference-lab/src/host/q8.rs
++++ b/aios-inference-lab/src/host/q8.rs
+@@ -567,61 +567,6 @@ unsafe fn vnni_q8_dot2<const N: usize>(w0: &[u8], w1: &[u8], xs: &[ActQ8]) -> ([
+     }
+ }
+ 
+-static QUAD_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+-pub(super) fn quad_calls() -> usize {
+-    QUAD_CALLS.load(std::sync::atomic::Ordering::Relaxed)
+-}
+-
+-// Reuse each activation load across four Q8 rows. Keep the order of
+-// block FMAs and the final horizontal reduction identical to dot2.
+-#[cfg(target_feature = "avx512vnni")]
+-fn project_quad<const N: usize>(w: &[u8], xs: &[ActQ16], out: &mut [&mut [f32]; N]) {
+-    let width = xs[0].q.len();
+-    assert!(width != 0 && width % 32 == 0 && xs.len() >= N);
+-    let blocks = width / 32;
+-    let stride = blocks * 34;
+-    assert_eq!(w.len() % stride, 0);
+-    assert!(xs[..N].iter().all(|x| x.q.len() == width && x.d.len() >= blocks));
+-    let rows = w.len() / stride;
+-    let end = rows / 4 * 4;
+-    for j in (0..end).step_by(4) {
+-        // Each 34-byte block contains a little-endian half and 32 bytes.
+-        // The bounds above cover all four complete rows and all activations.
+-        unsafe {
+-            let mut acc = [[_mm512_setzero_ps(); 4]; N];
+-            for b in 0..blocks {
+-                let base = w.as_ptr().add(j * stride + b * 34);
+-                let weights: [_; 4] = std::array::from_fn(|r| {
+-                    _mm512_cvtepi8_epi16(_mm256_loadu_si256(base.add(r * stride + 2).cast()))
+-                });
+-                let scales: [i16; 4] = std::array::from_fn(|r| {
+-                    base.add(r * stride).cast::<i16>().read_unaligned()
+-                });
+-                let dw = _mm_cvtph_ps(_mm_setr_epi16(scales[0], scales[1], scales[2], scales[3], 0, 0, 0, 0));
+-                for t in 0..N {
+-                    let xv = _mm512_loadu_si512(xs[t].q.as_ptr().add(b * 32).cast());
+-                    let mut scale = [0f32; 4];
+-                    _mm_storeu_ps(scale.as_mut_ptr(), _mm_mul_ps(dw, _mm_set1_ps(xs[t].d[b])));
+-                    for r in 0..4 {
+-                        let p = _mm512_dpwssd_epi32(_mm512_setzero_si512(), weights[r], xv);
+-                        acc[t][r] = _mm512_fmadd_ps(_mm512_cvtepi32_ps(p),
+-                            _mm512_set1_ps(scale[r]), acc[t][r]);
+-                    }
+-                }
+-            }
+-            for t in 0..N {
+-                for r in 0..4 {
+-                    out[t][j + r] = _mm512_reduce_add_ps(acc[t][r]);
+-                }
+-            }
+-        }
+-    }
+-    if end < rows {
+-        let mut tail = out.each_mut().map(|v| &mut v[end..]);
+-        project_many_vnni_q16(&w[end * stride..], xs, &mut tail);
+-    }
+-}
+-
+ #[cfg(target_feature = "avx512vnni")]
+ fn project_many_vnni_q16<const N: usize>(w: &[u8], xs: &[ActQ16], out: &mut [&mut [f32]; N]) {
+     let stride = xs[0].q.len() / 32 * 34;
+@@ -1595,7 +1540,6 @@ pub fn batch_fused<const N: usize, const M: usize>(
+     pool: &mut Pool,
+     ws: [&[u8]; M],
+     x: [&[f32]; N],
+-    linear_input: bool,
+ ) -> [[Vec<f32>; N]; M] {
+     assert!(N > 0 && M > 0 && x.iter().all(|v| v.len() == x[0].len()));
+     assert!(!x[0].is_empty() && x[0].len() % 32 == 0);
+@@ -1698,15 +1642,7 @@ pub fn batch_fused<const N: usize, const M: usize>(
+     match vnni_mode() {
+         VnniMode::Q16 => {
+             with_acts_q16(x, |acts| {
+-                static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+-                if linear_input && N <= 5 && *ENABLED.get_or_init(||
+-                    std::env::var("AIOS_LAB_LINEAR_QUAD").as_deref() == Ok("1"))
+-                {
+-                    dispatch(&|w, out| project_quad(w, acts, out));
+-                    QUAD_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+-                } else {
+-                    dispatch(&|w, out| project_many_vnni_q16(w, acts, out));
+-                }
++                dispatch(&|w, out| project_many_vnni_q16(w, acts, out));
+             });
+             return outs;
+         }
+@@ -2369,32 +2305,6 @@ mod tests {
+         }
+     }
+ 
+-    #[cfg(target_feature = "avx512vnni")]
+-    #[test]
+-    fn quad_matches_pairs_for_linear_inputs_and_tails() {
+-        fn check<const N: usize>(rows: usize) {
+-            let src: Vec<_> = (0..rows * 2048).flat_map(|i| {
+-                let x = ((i * 73 % 257) as f32 - 128.) * ((i / 32 % 11 + 1) as f32 / 1024.);
+-                ((x.to_bits() >> 16) as u16).to_le_bytes()
+-            }).collect();
+-            let mut w = vec![0; rows * 64 * 34];
+-            pack(&src, &mut w);
+-            let acts: [_; N] = std::array::from_fn(|k| {
+-                let input: Vec<_> = (0..2048).map(|i| (i as f32 * 0.071 + k as f32).cos()).collect();
+-                ActQ16::quantize(&input)
+-            });
+-            let mut a: [_; N] = std::array::from_fn(|_| vec![0.; rows]);
+-            let mut b = a.clone();
+-            project_many_vnni_q16(&w, &acts, &mut a.each_mut().map(Vec::as_mut_slice));
+-            project_quad(&w, &acts, &mut b.each_mut().map(Vec::as_mut_slice));
+-            assert_eq!(a.map(|v| v.into_iter().map(f32::to_bits).collect::<Vec<_>>()),
+-                       b.map(|v| v.into_iter().map(f32::to_bits).collect::<Vec<_>>()));
+-        }
+-        for n in [1, 2, 3, 4, 9, 10, 11, 32, 1236] {
+-            check::<1>(n); check::<2>(n); check::<3>(n); check::<4>(n); check::<5>(n);
+-        }
+-    }
+-
+     #[cfg(target_feature = "avx512vnni")]
+     #[test]
+     fn vnni_q16_and_q8_match_fp32_across_widths() {

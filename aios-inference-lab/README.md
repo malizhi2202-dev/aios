@@ -1,0 +1,127 @@
+# Qwen4-35B-A3B 独立实验引擎
+
+[工作区目标](../docs/AIOS-Qwen4-35B-goals.md) · [CPU 预读结果](../docs/benchmark/inference-sets/records/0063-lab-q8/README.md) · [Q8 混合推理](../docs/benchmark/inference-sets/records/0064-dx-q8/README.md) · [0065](../docs/benchmark/inference-sets/records/0065-lab-formats/README.md) · [Q4 D3D12](DX12.md)
+
+原引擎保持原状。实验目录里的 Rust、HLSL 和 C++ 为开发入口。`prepare.cjs` 从本地 Git 对象 dc990507d0295199b2dd830111246038c8ab6856 只读提取共享 CPU 模块，用本目录源码生成 output/35-lab-src。需保留这个提交，勿直接编辑生成目录。每次修改后先重新生成。旧 GPU、CUDA、PTX 模块均不在构建清单中。sha2 用于文件和配置摘要。
+
+## Windows x64 全 Q8 单路
+
+在仓库根目录使用 PowerShell，沿用现有 Q8_0 权重和 Q8 MTP 文件。原生构建针对本机指令集，不能直接分发到不同指令集的机器。输入组装使用原有分词脚本，打开独立程序。
+
+```powershell
+node aios-inference-lab/prepare.cjs
+if ($LASTEXITCODE) { throw 'Missing CPU snapshot' }
+$env:RUSTFLAGS='-C target-cpu=native'
+cargo build --release --offline --locked --manifest-path aios-inference-lab/Cargo.toml --target-dir output/35-lab
+if ($LASTEXITCODE) { throw 'Build failed' }
+$env:AIOS_QWEN4_EXE='output/35-lab/release/qwen4-lab.exe'
+$env:AIOS_CPU_WEIGHTS='q8'
+$env:AIOS_CPU_JOINT='1'
+$env:AIOS_Q4_MTP='output/qwen4-mtp-q8-v1'
+$env:AIOS_CPU_RESIDUAL_DIR='off'
+$env:AIOS_Q4_GPU_HEAD='0'
+$env:AIOS_Q4_DX12='off'
+$env:AIOS_LAB_Q8_DX12='off'
+$env:AIOS_Q4_THREADS='8'
+$env:AIOS_QWEN4_PREFILL='chunked'
+$env:AIOS_CPU_HEADER='1'
+$env:AIOS_CPU_WAVE='1'
+$env:AIOS_LAB_Q8_LOOKAHEAD='0'
+node tools/qwen4-cpu.cjs --set=docs/benchmark/inference-sets/records/0063-lab-q8/short.tsv 16 88
+```
+
+`AIOS_LAB_Q8_LOOKAHEAD` 为 1 或 2 时，仅在小批量、直接读 Q8 专家、联合解码的打分阶段预测读取，注意力后重算路由。其他实验开关为 `AIOS_CPU_VECTOR_TOP=1`（AVX-512 选词）、`AIOS_CPU_Q8_MMAP=1`（按需映射，首轮风险较大）、`AIOS_CPU_MTP_MARGIN`（首步草稿门槛，默认 1.5）。正式对照使用脚本中清理过的环境和固定权重。
+
+## 全 Q8 的 GPU 词表投影
+
+在上述环境下改用 `.\tools\Build-Qwen4Dx.cmd`，确认成功后设置 `AIOS_QWEN4_EXE=output/35-lab-dx/release/qwen4-lab.exe`、`AIOS_LAB_Q8_DX12=head`。首次校验用 `AIOS_DX_VERIFY=1`，逐位核对 248320 个词的分数和最终选词，测速设 0。检查 dx12_device、dx12_mode、dx12_calls 和 checked 日志。CPU 仍计算专家、注意力及 MTP。全 Q8 仅支持 head，`AIOS_DX_EXPERT_LAYERS` 须为 0。禁止启用旧的 GPU 输出层。
+
+## 全 Q8 的 GPU 词表和热点专家
+
+[0066 的同题对照、显存限制和逐位核对](../docs/benchmark/inference-sets/records/0066-q8-hot/README.md)。在仓库根目录新开 PowerShell，使用上面的本机工具链和模型。程序与 DLL 要一起重建，旧 DLL 缺少本轮接口。下列配置让 GPU 承担每层常用的 42 个专家，CPU 处理其他专家、共享分支、注意力和 MTP。仅在全 Q8 下启用。
+
+```powershell
+.\tools\Build-Qwen4Dx.cmd hot3
+if ($LASTEXITCODE) { throw 'Build failed' }
+$d='docs/benchmark/inference-sets/records/0066-q8-hot'
+$env:AIOS_QWEN4_EXE='output/35-lab-hot3/release/qwen4-lab.exe'
+$env:AIOS_CPU_WEIGHTS='q8'
+$env:AIOS_Q4_MTP='output/qwen4-mtp-q8-v1'
+$env:AIOS_CPU_JOINT='1'
+$env:AIOS_Q4_THREADS='8'
+$env:AIOS_CPU_WAVE='1'
+$env:AIOS_CPU_HEADER='1'
+$env:AIOS_QWEN4_PREFILL='chunked'
+$env:AIOS_Q4_PRELOAD='off'
+$env:AIOS_CPU_RESIDUAL_DIR='off'
+$env:AIOS_CPU_Q8_MMAP='0'
+$env:AIOS_CPU_VECTOR_TOP='0'
+$env:AIOS_Q4_GPU_HEAD='0'
+$env:AIOS_Q4_DX12='off'
+$env:AIOS_DX_EXPERT_LAYERS='0'
+$env:AIOS_LAB_Q8_DX12='head'
+$env:AIOS_LAB_Q8_LOOKAHEAD='0'
+$env:AIOS_LAB_HOT_PROFILE="$d/routes.tsv"
+$env:AIOS_LAB_HOT_K='42'
+$env:AIOS_DX_VERIFY='0'
+node tools/qwen4-cpu.cjs "--set=$d/short.tsv" 16 96
+```
+
+0066 第三版的 `AIOS_LAB_HOT_K` 支持 1 到 42，未指定时为 24。每增加一个名额，40 层合计增加 135 MiB 显存。上传前检查本地预算，保留 128 MiB，余量不足时中止。可降为 36，并将最后的 CPU 缓存参数改为 88。用 `AIOS_DX_VERIFY=1` 和 `quick.tsv` 让 CPU 同步复算检查。确认日志中 `hot_k`、`hot_vectors` 和 `hot_checked` 符合预期，测速时关闭复算。移除 `AIOS_LAB_HOT_PROFILE` 后只跑 GPU 词表，再把 `AIOS_LAB_Q8_DX12` 设为 `off` 可测 CPU 对照。实验开关均未写入原引擎。
+
+复现第三版单路 256 token 的 10 线程候选时，沿用上述环境，关闭公共头并换成长回答输入。两轮 14.84 / 14.80，合并 14.82 token/s，仅代表该题的首字后解码速度。
+
+```powershell
+$env:AIOS_Q4_THREADS='10'
+$env:AIOS_CPU_HEADER='0'
+node tools/qwen4-cpu.cjs "--set=$d/../0050-accept/long.tsv" 16 96
+```
+
+## 按启动时的显存预算选择热点容量
+
+[0067 对照与复现](../docs/benchmark/inference-sets/records/0067-q8-room/README.md)。新版源码在上面的全 Q8 混合配置基础上支持 `AIOS_LAB_HOT_K=auto` 或 1 到 45 的整数。构建参数只选择输出目录。回放旧版源码的办法见报告。以下示例沿用上面的热点档案、模型和 CPU 设置。
+
+```powershell
+.\tools\Build-Qwen4Dx.cmd room
+if ($LASTEXITCODE) { throw 'Build failed' }
+$env:AIOS_QWEN4_EXE='output/35-lab-room/release/qwen4-lab.exe'
+$env:AIOS_LAB_HOT_K='auto'
+$env:AIOS_CPU_WAVE='1'
+$env:AIOS_Q4_THREADS='10'
+$env:AIOS_CPU_HEADER='1'
+node tools/qwen4-cpu.cjs --set=docs/benchmark/inference-sets/records/0067-q8-room/short.tsv 16 96
+```
+
+从日志的 `hot_room_mib`、`requested_k` 和 `hot_k` 核对预算、请求值和实际装入容量。auto 保留 128 MiB，按剩余预算取整，上限 45，低于一个槽时中止。固定整数不自动缩小。容量只在启动时选择，未默认开启。单路长题在这台机器上仅有小幅改善，4 路建议先用 8 线程、固定 42 个。
+
+## 全 Q8 冷专家就绪后立即计算
+
+[0068 同版开关对照](../docs/benchmark/inference-sets/records/0068-q8-cold/README.md)。本轮代码在独立目录覆盖共享的 expert.rs，使用已有读取线程。仅在启用全 Q8 的 GPU 热点档案并显式设置 `AIOS_LAB_COLD_FUSE=1` 时生效。设置为 0 则沿用整批读取后计算的调度。以下命令沿用上面的全 Q8、MTP、D3D12 词表、冷热分工和预填充设置。运行目录为仓库根。
+
+```powershell
+.\tools\Build-Qwen4Dx.cmd cold
+if ($LASTEXITCODE) { throw 'Build failed' }
+$env:AIOS_QWEN4_EXE='output/35-lab-cold/release/qwen4-lab.exe'
+$env:AIOS_LAB_HOT_PROFILE='docs/benchmark/inference-sets/records/0066-q8-hot/routes.tsv'
+$env:AIOS_LAB_HOT_K='42'
+$env:AIOS_LAB_COLD_FUSE='0'
+$env:AIOS_CPU_HEADER='1'
+$env:AIOS_Q4_THREADS='10'
+$env:AIOS_CPU_WAVE='1'
+$env:AIOS_DX_VERIFY='0'
+node tools/qwen4-cpu.cjs --set=docs/benchmark/inference-sets/records/0068-q8-cold/short.tsv 16 96
+```
+
+2 / 4 / 8 路将 `AIOS_Q4_THREADS` 设为 8，`AIOS_CPU_WAVE` 设为相应路数。测试 256 上限时改回单路和 10 线程，`AIOS_CPU_HEADER=0`，换用 `docs/benchmark/inference-sets/records/0050-accept/long.tsv`。启用新路径时检查退出日志的 `cold_jobs`、`cold_rows`、`cold_join_ms`。单路短题保持关闭时两轮达到 15.42 / 15.34 token/s。长回答开启时两轮为 14.67 / 15.03，仍需更多长题复核。
+
+8 路全 Q8 在同机同题上单独比较线程数后，推荐先试 12 个 CPU 工作线程。继续使用上面的 `cold` 程序和 42 个热点配置，保持 96 个 CPU 槽。
+
+```powershell
+$env:AIOS_CPU_HEADER='1'
+$env:AIOS_Q4_THREADS='12'
+$env:AIOS_CPU_WAVE='8'
+$env:AIOS_LAB_COLD_FUSE='1'
+node tools/qwen4-cpu.cjs --set=docs/benchmark/inference-sets/records/0068-q8-cold/short.tsv 16 96
+```
+
+[12 线程复测](../docs/benchmark/inference-sets/records/0068-q8-cold/t12-summary.json)的固定线程对照为关闭 23.95、开启 25.51 token/s，开启时连同线程扫描的四轮合并为 25.27 token/s。均为 8 路合计、首字后的生成速度。切回单路短题时恢复 10 线程、1 路并关闭冷专家回调。

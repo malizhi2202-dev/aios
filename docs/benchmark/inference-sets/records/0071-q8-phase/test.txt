@@ -1,0 +1,125 @@
+   Compiling typenum v1.20.1
+   Compiling cfg-if v1.0.5
+   Compiling cpufeatures v0.2.17
+   Compiling generic-array v0.14.7
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling digest v0.10.7
+   Compiling sha2 v0.10.9
+   Compiling aios-inference-lab v0.1.0 (D:\ai\aios\aios-inference-lab)
+warning: method `submitted_tokens` is never used
+   --> ..\output\35-lab-src\src\service.rs:525:19
+    |
+436 | impl<'a, const N: usize, const S: usize, const CAP: usize> Service<'a, N, S, CAP> {
+    | --------------------------------------------------------------------------------- method in this implementation
+...
+525 |     pub(crate) fn submitted_tokens(&self, id: u64) -> &[u32] {
+    |                   ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `aios-inference-lab` (bin "qwen4-lab" test) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 40.01s
+     Running unittests ..\output\35-lab-src\src\main.rs (output/35-lab-phase\release\build\aios-inference-lab/01d4f8da3b1d7993\out\qwen4_lab-01d4f8da3b1d7993.exe)
+
+running 97 tests
+test arch::tests::portable_16row_kernel_matches_hardware_simd_bit_exact ... ok
+test host::adaptive::tests::shifted_prefix_checks_future_token_and_copies_state ... ok
+test host::adaptive::tests::miss_cost_raises_threshold ... ok
+test host::qwen4::channel::evaluate ... ignored, requires separate local calibration and evaluation logs plus 35B weights
+test host::qwen4::channel::guided::pack_all ... ignored, offline conversion requires local BF16, Q8 and calibration trace
+test host::qwen4::channel::guided::residual::convert ... ignored, offline conversion, requires 0036 plus original Q8
+test host::qwen4::channel::deterministic_ties_and_full_coverage ... ok
+test host::gguf::tests::gguf_writer_and_parser_roundtrip_moe_metadata_and_tensors ... ok
+test host::q8::tests::block_layout_zero_scale_and_signed_extremes ... ok
+test host::qwen4::channel::precision_control ... ignored, requires separate local calibration and evaluation logs plus 35B weights
+test host::mapping::tests::sha_ni_matches_reference_sha256 ... ok
+test host::adaptive::tests::mixed_state_roundtrip ... ok
+test host::qwen4::dx12::hot::tests::select_capacity_from_remaining_budget ... ok
+test host::qwen4::channel::guided::residual::tests::residual_layout_is_aligned_and_smaller_even_with_correction ... ok
+test host::qwen4::channel::guided::residual::tests::batches_only_correct_the_selected_inputs ... ok
+test host::qwen4::dx12::tests::all_q8_scales_and_signed_bytes_survive_transpose ... ok
+test host::qwen4::channel::q4_matches_decoded_rows ... ok
+test host::qwen4::dx12::hot::tests::capacity_is_per_layer ... ok
+test host::q8::tests::q4_pack_and_kernels_match_gguf_unpack ... ok
+test host::qwen4::expert::tests::cold_policy_switches_only_after_first_token ... ok
+test host::qwen4::expert::tests::direct_reads_are_page_aligned ... ok
+test host::q8::tests::vnni_q16_and_q8_match_fp32_across_widths ... ok
+test host::qwen4::dx12::hot::tests::stable_ranking_preserves_global_expert_ids ... ok
+test host::qwen4::model::tests::rejected_position_restores_both_state_types ... ok
+test host::qwen4::layout::tests::decisions_depend_on_layer_expert_and_width ... ok
+test host::qwen4::model::schedule::stable_rank_for_wide_joint_jobs ... ok
+test host::qwen4::channel::guided::residual::tiles::tiles_match_full_group_with_partial_correction ... ok
+test host::qwen4::model::tests::convolution_keeps_dilated_history_in_causal_order ... ok
+test host::qwen4::sparse::profile ... ignored, requires local Qwen4 shards, Q8 cache and archived CPU log
+test host::qwen4::model::tests::grouped_rms_does_not_mix_residual_streams ... ok
+test host::qwen4::sparse::thresholds ... ignored, requires local Qwen4 shards, Q8 cache and archived CPU log
+test host::qwen4::model::tests::gating_uses_sigmoid_on_the_linear_attention_output ... ok
+test host::qwen4::sparse::zeros_and_mask_round_trip ... ok
+test host::qwen4::model::tests::router_resolves_equal_logits_by_id ... ok
+test host::qwen4::waves::joint::only_accept_consecutive_verified_ids ... ok
+test host::reuse::tests::redistributes_without_growing ... ok
+test host::qwen4::model::tests::mix_gate_bits_ignore_worker_boundaries ... ok
+test host::qwen4::model::top::tests::same_order_including_ties_and_signed_zero ... ok
+test host::safetensors::tests::safetensors_and_hf_config_roundtrip ... ok
+test host::scheduler::tests::accounts_for_bonus_and_relearns_when_cost_changes ... ok
+test host::scheduler::tests::budget_counts_only_valid_prefixes_and_retries ... ok
+test host::scheduler::tests::late_bursts_pay_a_penalty_but_raw_cost_is_unchanged ... ok
+test host::scheduler::tests::promoted_chain_reverts_on_high_cost_and_reset_restores_policy ... ok
+test host::scheduler::tests::retained_depth_reacts_to_waste_and_recovers_without_extra_probes ... ok
+test host::qwen4::model::top::tests::rejects_nonfinite_even_if_it_does_not_win - should panic ... ok
+test host::qwen4::dx12::hot::tests::rejects_wrong_layer_count - should panic ... ok
+test host::qwen4::dx12::hot::tests::rejects_empty_layer - should panic ... ok
+test host::scheduler::tests::single_mode_is_stable ... ok
+test mixed::tests::zero_group_encodes_and_decodes_cleanly_for_all_11 ... ok
+test host::working_set::tests::preload_pressure_and_recovery ... ok
+test mixed::tests::all_11_precisions_roundtrip_and_simd_dot_matches_scalar ... ok
+test precision::tests::all_precisions_have_a_physical_layout ... ok
+test precision::tests::mixed_formats_are_independent_and_count_scale_bytes ... ok
+test shared::kernel::wide::tests::packed_coefficients_match_all_q4_scale_minimum_pairs ... ok
+test shared::recurrence::tests::abstains_on_unstable_or_special_data ... ok
+test shared::recurrence::tests::infer_early_template_only_with_an_anchor ... ok
+test shared::recurrence::tests::multi_field_steps_and_carry ... ok
+test host::qwen4::expert::tests::reader_callbacks_preserve_ids_and_leave_the_normal_queue_empty ... ok
+test shared::service::budget_tests::never_invents_proposals_or_exceeds_the_scratch_budget ... ok
+test shared::service::budget_tests::returns_spare_positions_to_requests_that_can_use_them ... ok
+test shared::service::continuation::tests::bounded_retention_overwrites_old_responses ... ok
+test shared::service::continuation::tests::continuation_needs_a_verified_suffix_in_the_same_workspace ... ok
+test shared::service::continuation::tests::longest_suffix_and_consensus_stop_at_conflicts ... ok
+test shared::service::continuation::tests::repeated_prompt_proposals_need_workspace_and_generated_prefix ... ok
+test shared::service::continuation::tests::replay_refreshes_one_entry_without_evicting_other_workspaces ... ok
+test shared::service::forecast::tests::bigrams_disambiguate_shared_predecessor_and_chain_with_unigrams ... ok
+test host::working_set::tests::paused_pass_resumes_at_cursor_and_stops_after_completion ... ok
+test shared::service::forecast::tests::crowded_pass_keeps_the_same_tile_and_rotates_spare_slots ... ok
+test shared::service::forecast::tests::only_retained_positions_can_bridge_a_missing_successor ... ok
+test shared::service::forecast::tests::seed_only_influences_the_local_request_until_a_new_prediction_overwrites_it ... ok
+test shared::service::forecast::tests::predictions_after_rejection_are_temporary_and_exclude_stop_tokens ... ok
+test shared::service::forecast::tests::wrong_path_transitions_must_match_the_full_key_and_stay_local ... ok
+test shared::service::forecast::tests::colliding_successors_wrap_update_and_replace_only_the_home_entry ... ok
+test shared::service::forecast::tests::single_request_seeds_only_a_vacant_trailing_column ... ok
+test shared::service::tests::first_narrow_prefill_shares_columns_left_after_the_header ... ok
+test shared::service::tests::page_needs_verified_prediction_for_full_hit ... ok
+test shared::service::tests::pin_and_evict_only_leaves ... ok
+test shared::service::tests::prefill_avoids_early_decodes_that_would_cost_a_fourth_pass ... ok
+test shared::service::tests::prefill_finishes_short_rows_early_without_spilling_the_next_pass ... ok
+test shared::service::tests::forty_eight_decoders_stay_inside_the_ninety_six_head_budget ... ok
+test shared::service::tests::shared_prompt_budget_counts_only_pinned_physical_pages ... ok
+test shared::service::tests::wide_history_uses_free_positions_even_at_full_concurrency ... ok
+test shared::service::tests::wide_reservations_and_prefill_are_bounded ... ok
+test shared::service::tests::wide_prefill_never_skips_a_live_row_or_overfills_the_pass ... ok
+test host::guide::tests::classifier_is_conditioned_and_bound ... ok
+test host::transposed::tests::transposed_swiglu_avx2_matches_avx512_bits_exactly ... ok
+test shared::service::tests::page_ids_survive_the_256_boundary_and_the_last_tensor_slot ... ok
+test host::qwen4::columns::tests::columns_match_scalar_reference_for_all_dispatches ... ok
+test host::q8::tests::projections_agree_with_independent_gguf_unpack ... ok
+test host::q8_packed::tests::row_mapping_tail_and_signed_pairs ... ok
+test host::cpu::tests::thread_limits_include_the_caller ... ok
+test host::scheduler::history::tests::resume_probe_and_hold_reject_mismatches_and_corruption ... ok
+test host::qwen4::channel::guided::routed_formats_match_both_precision_choices ... ok
+test host::cpu::tests::parallel_rows_match_serial_bits_and_preserve_the_rest_of_each_output ... ok
+test host::transposed::tests::transposed_16row_q4_and_q6_match_scalar_bits_exactly ... ok
+test host::transposed::pair_exact ... ok
+test host::transposed::pipe_exact ... ok
+
+test result: ok. 91 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 2.32s
+

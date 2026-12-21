@@ -1,0 +1,930 @@
+diff --git a/aios-inference-lab/src/host/q8.rs b/aios-inference-lab/src/host/q8.rs
+index bf3bed6..27d0583 100644
+--- a/aios-inference-lab/src/host/q8.rs
++++ b/aios-inference-lab/src/host/q8.rs
+@@ -240,7 +240,7 @@ struct ActQ8 {
+ /// Match the CPU Q8_0 × Q15 projection exactly. One word packs two i16s.
+ #[cfg(target_feature = "avx512vnni")]
+ pub(super) fn head_record_q16(x: &[f32], dst: &mut Vec<u32>) {
+-    assert!(matches!(x.len(), 512 | 2048));
++    assert_eq!(x.len(), 2048);
+     with_acts_q16([x], |a| {
+         let v = &a[0];
+         dst.extend(v.q.chunks_exact(2).map(|p| p[0] as u16 as u32 | ((p[1] as u16 as u32) << 16)));
+diff --git a/aios-inference-lab/src/host/qwen4/model.rs b/aios-inference-lab/src/host/qwen4/model.rs
+index 25f4cc0..7498045 100644
+--- a/aios-inference-lab/src/host/qwen4/model.rs
++++ b/aios-inference-lab/src/host/qwen4/model.rs
+@@ -69,40 +69,6 @@ unsafe fn sigmoid_ps_512(x: std::arch::x86_64::__m512) -> std::arch::x86_64::__m
+         _mm512_div_ps(one, _mm512_add_ps(one, exp_ps_512(neg)))
+     }
+ }
+-#[inline]
+-fn mix_gate_post(part: &mut [f32], hs: &[f32]) {
+-    assert_eq!(part.len(), hs.len());
+-    #[cfg(target_feature = "avx512f")]
+-    {
+-        unsafe {
+-            use std::arch::x86_64::*;
+-            let q = _mm512_set1_ps(0.25);
+-            let n16 = part.len() & !15;
+-            let mut idx = 0;
+-            while idx < n16 {
+-                let vv = _mm512_loadu_ps(part.as_ptr().add(idx));
+-                let vh = _mm512_loadu_ps(hs.as_ptr().add(idx));
+-                let res = _mm512_mul_ps(_mm512_mul_ps(sigmoid_ps_512(vv), vh), q);
+-                _mm512_storeu_ps(part.as_mut_ptr().add(idx), res);
+-                idx += 16;
+-            }
+-            // Projection workers may split a gate at any lane. Keep the tail
+-            // on the same sigmoid approximation as all complete vectors.
+-            if n16 < part.len() {
+-                let mask = ((1u32 << (part.len() - n16)) - 1) as u16;
+-                let vv = _mm512_maskz_loadu_ps(mask, part.as_ptr().add(n16));
+-                let vh = _mm512_maskz_loadu_ps(mask, hs.as_ptr().add(n16));
+-                let res = _mm512_mul_ps(_mm512_mul_ps(sigmoid_ps_512(vv), vh), q);
+-                _mm512_mask_storeu_ps(part.as_mut_ptr().add(n16), mask, res);
+-            }
+-        }
+-        return;
+-    }
+-    #[cfg(not(target_feature = "avx512f"))]
+-    for (v, &h) in part.iter_mut().zip(hs) {
+-        *v = sigmoid(*v) * h * 0.25
+-    }
+-}
+ fn sigmoid(x: f32) -> f32 {
+     1. / (1. + (-x).exp())
+ }
+@@ -494,7 +460,30 @@ impl Layer<'_> {
+         let w = &self.w.matrices[&format!("{}{k}.input_mix_weight_up.weight", self.prefix)];
+         let post = |i: usize, base: usize, part: &mut [f32]| {
+             let hs = &h[i][base..base + part.len()];
+-            mix_gate_post(part, hs);
++            #[cfg(target_feature = "avx512f")]
++            {
++                unsafe {
++                    use std::arch::x86_64::*;
++                    let q = _mm512_set1_ps(0.25);
++                    let n16 = part.len() & !15;
++                    let mut idx = 0;
++                    while idx < n16 {
++                        let vv = _mm512_loadu_ps(part.as_ptr().add(idx));
++                        let vh = _mm512_loadu_ps(hs.as_ptr().add(idx));
++                        let res = _mm512_mul_ps(_mm512_mul_ps(sigmoid_ps_512(vv), vh), q);
++                        _mm512_storeu_ps(part.as_mut_ptr().add(idx), res);
++                        idx += 16;
++                    }
++                    for idx in n16..part.len() {
++                        part[idx] = sigmoid(part[idx]) * hs[idx] * 0.25;
++                    }
++                }
++                return;
++            }
++            #[cfg(not(target_feature = "avx512f"))]
++            for (v, &h) in part.iter_mut().zip(hs) {
++                *v = sigmoid(*v) * h * 0.25
++            }
+         };
+         let gates: [V; N] = if N == 1 {
+             std::array::from_fn(|i| {
+@@ -1242,12 +1231,6 @@ impl Decoder {
+                 g.select_nth_unstable_by(8, |&a, &b| scores[b].total_cmp(&scores[a]));
+                 g.truncate(8);
+                 g.retain(|id| !self.caches[i].lru.iter().any(|e| e.id == *id));
+-                // A GPU-resident hit never needs a disk lane. Filter before
+-                // ranking so the limited lookahead is spent on cold experts.
+-                #[cfg(target_feature = "avx512vnni")]
+-                if let Some(hot) = layer.dx.as_deref().and_then(|dx| dx.hot.as_ref()) {
+-                    g.retain(|&id| !hot.contains(i, id));
+-                }
+                 g.sort_unstable_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+                 g.truncate(if stats.joint { lookahead } else { 2 });
+                 stats.predict_ms += before.elapsed().as_secs_f64() * 1000.;
+@@ -1569,23 +1552,6 @@ mod tests {
+         }
+     }
+ 
+-    #[test]
+-    fn mix_gate_bits_ignore_worker_boundaries() {
+-        let values: Vec<_> = (0..2048).map(|i| (i as f32 - 1024.) / 71.).collect();
+-        let h: Vec<_> = (0..2048).map(|i| (i % 31) as f32 / 11. - 1.).collect();
+-        let mut expected = values.clone();
+-        mix_gate_post(&mut expected, &h);
+-        for size in (1..=33).chain([128, 171, 205, 256, 342]) {
+-            let mut actual = values.clone();
+-            for (part, hs) in actual.chunks_mut(size).zip(h.chunks(size)) {
+-                mix_gate_post(part, hs);
+-            }
+-            for (a, b) in actual.iter().zip(&expected) {
+-                assert_eq!(a.to_bits(), b.to_bits(), "worker slice {size}");
+-            }
+-        }
+-    }
+-
+     #[test]
+     fn router_resolves_equal_logits_by_id() {
+         let mut scores = vec![0.; 256];
+diff --git a/aios-inference-lab/src/host/qwen4/model/schedule.rs b/aios-inference-lab/src/host/qwen4/model/schedule.rs
+index 07bd97e..a03d4cd 100644
+--- a/aios-inference-lab/src/host/qwen4/model/schedule.rs
++++ b/aios-inference-lab/src/host/qwen4/model/schedule.rs
+@@ -103,19 +103,10 @@ impl Layer<'_> {
+             softmax(&mut v);
+             v
+         });
+-        super::super::observe_routes(layer, &routes);
+         let mut jobs = group(&routes);
+         stats.jobs += jobs.len();
+         stats.shared += 8 * N - jobs.len();
+         stats.dense_reused += N - 1;
+-        #[cfg(target_feature = "avx512vnni")]
+-        let hot_rows = if let Some(hot) = self.dx.as_deref_mut().and_then(|dx| dx.hot.as_mut()) {
+-            let rows = hot.start(layer, x, &routes);
+-            jobs.retain(|job| !hot.contains(layer, job.id));
+-            rows
+-        } else {
+-            vec![]
+-        };
+         if let Some(mmap) = &files[0].mmap {
+             // Retain the same per-channel decisions and correction queue as the
+             // buffered route. Only the two base matrices change placement.
+@@ -154,15 +145,12 @@ impl Layer<'_> {
+                     for s in j.slots.chunks(8) {
+                         macro_rules! run_n {
+                             ($k:literal) => {{
+-                                let xs: [&[f32]; $k] =
+-                                    std::array::from_fn(|t| inputs.x[s[t].0].as_slice());
++                                let xs: [&[f32]; $k] = std::array::from_fn(|t| inputs.x[s[t].0].as_slice());
+                                 let y = if let Some(r) = &j.pending {
+                                     let z = std::array::from_fn(|t| inputs.z[s[t].0].as_slice());
+                                     r.compute::<$k, true>(j.id, g, d, xs, z)
+                                 } else {
+-                                    super::super::channel::guided::residual::tiled(
+-                                        g, d, xs, false, None,
+-                                    )
++                                    super::super::channel::guided::residual::tiled(g, d, xs, false, None)
+                                 };
+                                 for ((row, rank), v) in s.iter().zip(y) {
+                                     inputs.values[*row][*rank].set(v).unwrap();
+@@ -260,23 +248,6 @@ impl Layer<'_> {
+         while cache.lru.len() > cap {
+             readers.spare.push(cache.lru.pop_back().unwrap());
+         }
+-        #[cfg(target_feature = "avx512vnni")]
+-        if !hot_rows.is_empty() {
+-            let result = self
+-                .dx
+-                .as_deref_mut()
+-                .unwrap()
+-                .hot
+-                .as_mut()
+-                .unwrap()
+-                .finish();
+-            assert_eq!(result.len(), hot_rows.len() * 2048);
+-            for ((row, rank), v) in hot_rows.into_iter().zip(result.chunks_exact(2048)) {
+-                inputs.values[row][rank]
+-                    .set(v.iter().copied().map(f32::from_bits).collect())
+-                    .unwrap();
+-            }
+-        }
+         // Maintain router summation order independently of I/O or task completion.
+         for (i, values) in inputs.values.into_iter().enumerate() {
+             for (w, v) in scores[i].iter().zip(values) {
+diff --git a/aios-inference-lab/src/host/qwen4/mod.rs b/aios-inference-lab/src/host/qwen4/mod.rs
+index 5d15d1d..e5281f5 100644
+--- a/aios-inference-lab/src/host/qwen4/mod.rs
++++ b/aios-inference-lab/src/host/qwen4/mod.rs
+@@ -44,7 +44,11 @@ pub fn run(args: Vec<String>) {
+         root,
+         matches!(
+             args[1].as_str(),
+-            "pack-mtp" | "verify-mtp" | "pack-mtp-q4" | "verify-mtp-q4" | "repack-mtp-q4-16"
++            "pack-mtp"
++                | "verify-mtp"
++                | "pack-mtp-q4"
++                | "verify-mtp-q4"
++                | "repack-mtp-q4-16"
+         ),
+     );
+     match args[1].as_str() {
+@@ -161,31 +165,6 @@ pub fn run(args: Vec<String>) {
+                     .min(cap)
+             });
+             assert!(cap <= if force_q4 { 256 } else { 96 });
+-            let cap = if let Ok(request) = std::env::var("AIOS_LAB_Q8_SLOTS") {
+-                assert!(
+-                    waves && !force_q4 && residual_dir.is_none() && !columns && mixed.is_none()
+-                );
+-                assert!(
+-                    std::env::var_os("AIOS_CPU_EXPERT_MIB").is_none(),
+-                    "set either a slot count or an expert memory limit"
+-                );
+-                let requested = request.parse::<usize>().expect("expert slots");
+-                assert!((8..=144).contains(&requested));
+-                let available = crate::host::working_set::memory_status().unwrap().available;
+-                let budget = available.saturating_sub(7 << 30)
+-                    / (40 * (expert::GATE + expert::DOWN + 8192) as u64);
+-                eprintln!(
+-                    "requested_slots={requested} available_mib={} slot_budget={budget}",
+-                    available >> 20
+-                );
+-                assert!(
+-                    budget >= requested as u64,
+-                    "insufficient memory for requested CPU slots"
+-                );
+-                requested
+-            } else {
+-                cap
+-            };
+             crate::host::adaptive::reset_projection_stats();
+             let depth = std::env::var("AIOS_CPU_DRAFT_MAX")
+                 .map_or(4, |s| s.parse::<usize>().expect("draft depth"));
+@@ -249,32 +228,17 @@ pub fn run(args: Vec<String>) {
+                 assert!(joint_waves && !force_q4, "Q8 mmap requires Q8 joint waves");
+                 decoder.w.map_main_experts();
+             }
+-            let key = if force_q4 {
+-                "AIOS_Q4_DX12"
+-            } else {
+-                "AIOS_LAB_Q8_DX12"
+-            };
++            let key = if force_q4 { "AIOS_Q4_DX12" } else { "AIOS_LAB_Q8_DX12" };
+             let dx_mode = std::env::var(key).unwrap_or_else(|_| "off".into());
+-            if std::env::var_os("AIOS_LAB_HOT_PROFILE").is_some() {
+-                assert!(joint_waves && !force_q4 && residual.is_none() && dx_mode == "head");
+-            }
+             if !matches!(dx_mode.as_str(), "0" | "off") {
+-                assert!(
+-                    joint_waves && cfg!(target_feature = "avx512vnni"),
+-                    "DX12 requires native VNNI and joint waves"
+-                );
++                assert!(joint_waves && cfg!(target_feature = "avx512vnni"),
++                    "DX12 requires native VNNI and joint waves");
+                 if force_q4 {
+-                    assert!(
+-                        q8::q4_stripe16_enabled()
+-                            && decoder.w.mapped_experts()
+-                            && residual.is_none(),
+-                        "DX12 Q4 requires Stripe16, mmap, no residual"
+-                    );
++                    assert!(q8::q4_stripe16_enabled() && decoder.w.mapped_experts() && residual.is_none(),
++                        "DX12 Q4 requires Stripe16, mmap, no residual");
+                 } else {
+-                    assert!(
+-                        dx_mode == "head" && q8::vnni_mode() == q8::VnniMode::Q16,
+-                        "Q8 DX12 requires head mode and Q16 activations"
+-                    );
++                    assert!(dx_mode == "head" && q8::vnni_mode() == q8::VnniMode::Q16,
++                        "Q8 DX12 requires head mode and Q16 activations");
+                 }
+                 #[cfg(target_feature = "avx512vnni")]
+                 {
+@@ -315,18 +279,6 @@ pub fn run(args: Vec<String>) {
+                     retain_corrections,
+                     start,
+                 );
+-                if let Some(path) = std::env::var_os("AIOS_LAB_ROUTES_OUT") {
+-                    let mut f = File::create_new(path).expect("new route profile path");
+-                    let counts = COUNTS.get().expect("empty calibration").lock().unwrap();
+-                    for row in counts.iter() {
+-                        writeln!(
+-                            f,
+-                            "{}",
+-                            row.iter().map(u64::to_string).collect::<Vec<_>>().join(" ")
+-                        )
+-                        .unwrap();
+-                    }
+-                }
+                 return;
+             }
+             let channel_counts = mixed.as_ref().map(|dir| {
+@@ -384,7 +336,9 @@ pub fn run(args: Vec<String>) {
+                     .load_mtp(root, Path::new(&std::env::var_os("AIOS_Q4_MTP").unwrap()));
+             }
+             if use_mtp
+-                && (force_q4 || auto || std::env::var("AIOS_CPU_PACK_DRAFT").as_deref() == Ok("1"))
++                && (force_q4
++                    || auto
++                    || std::env::var("AIOS_CPU_PACK_DRAFT").as_deref() == Ok("1"))
+             {
+                 decoder.draft_head = if q8::q4_stripe16_enabled() {
+                     None
+@@ -883,17 +837,3 @@ fn train(d: &mut model::Decoder, t: &mut Trainer, ids: &mut Vec<usize>, limit: u
+         (ids.len() - n).saturating_sub(1)
+     );
+ }
+-
+-static COUNTS: std::sync::OnceLock<std::sync::Mutex<Vec<[u64; 256]>>> = std::sync::OnceLock::new();
+-fn observe_routes(layer: usize, routes: &[Vec<usize>]) {
+-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+-    if *ENABLED.get_or_init(|| std::env::var_os("AIOS_LAB_ROUTES_OUT").is_some()) {
+-        let mut counts = COUNTS
+-            .get_or_init(|| std::sync::Mutex::new(vec![[0; 256]; 40]))
+-            .lock()
+-            .unwrap();
+-        for &id in routes.iter().flatten() {
+-            counts[layer][id] += 1;
+-        }
+-    }
+-}
+diff --git a/aios-inference-lab/src/host/qwen4/dx12/hot.rs b/aios-inference-lab/src/host/qwen4/dx12/hot.rs
+deleted file mode 100644
+index d84e7e0..0000000
+--- a/aios-inference-lab/src/host/qwen4/dx12/hot.rs
++++ /dev/null
+@@ -1,290 +0,0 @@
+-//! One owner thread for the D3D12 expert queue. Never share a raw device pointer
+-//! across threads. The main thread may read and compute cold experts concurrently.
+-use super::super::expert::{Buffer, DOWN, GATE};
+-use super::{Engine, Weights, q8, silu, transpose_q8};
+-use std::{
+-    fs::File,
+-    sync::{
+-        Arc,
+-        mpsc::{Receiver, SyncSender, sync_channel},
+-    },
+-    thread,
+-    time::Instant,
+-};
+-
+-struct Request {
+-    layer: usize,
+-    slots: Vec<u8>,
+-    activations: Vec<u32>,
+-    inputs: Vec<Vec<f32>>,
+-}
+-type Files = [Arc<File>; 2];
+-type Rows = Vec<(usize, usize)>;
+-
+-pub(in crate::host::qwen4) struct Worker {
+-    map: Vec<[u8; 256]>,
+-    send: Option<SyncSender<Request>>,
+-    receive: Receiver<Vec<u32>>,
+-    handle: Option<thread::JoinHandle<()>>,
+-    verify: bool,
+-    calls: usize,
+-    vectors: usize,
+-    wait: f64,
+-}
+-fn plan(data: &str, k: usize) -> Vec<[u8; 256]> {
+-    assert!((1..=42).contains(&k));
+-    let layers: Vec<_> = data
+-        .lines()
+-        .map(|line| {
+-            let counts: Vec<u64> = line
+-                .split_whitespace()
+-                .map(|v| v.parse().expect("route count"))
+-                .collect();
+-            assert_eq!(counts.len(), 256);
+-            let mut order: Vec<_> = (0..256).collect();
+-            order.sort_by_key(|&id| (std::cmp::Reverse(counts[id]), id));
+-            let mut slots = [u8::MAX; 256];
+-            for (slot, &id) in order.iter().take(k).enumerate() {
+-                assert!(counts[id] > 0, "empty calibration layer");
+-                slots[id] = slot as u8;
+-            }
+-            slots
+-        })
+-        .collect();
+-    assert_eq!(layers.len(), 40);
+-    layers
+-}
+-impl Worker {
+-    pub(super) fn new(w: &Weights, profile: &str, verify: bool) -> Self {
+-        let k =
+-            std::env::var("AIOS_LAB_HOT_K").map_or(24, |v| v.parse().expect("experts per layer"));
+-        let map = plan(
+-            &std::fs::read_to_string(profile).expect("Q8 calibration profile"),
+-            k,
+-        );
+-        let files: Vec<Files> = w
+-            .experts
+-            .iter()
+-            .map(|f| {
+-                let f = &f[0];
+-                assert!(
+-                    f.residual.is_none()
+-                        && f.guided.is_none()
+-                        && !f.columns
+-                        && f.alternate.is_none()
+-                        && f.mmap.is_none()
+-                );
+-                f.files.clone()
+-            })
+-            .collect();
+-        assert_eq!(files.len(), 40);
+-        let (send, rx) = sync_channel::<Request>(1);
+-        let (tx, receive) = sync_channel(1);
+-        let (ready, wait) = sync_channel(0);
+-        let layout = map.clone();
+-        let handle = thread::Builder::new()
+-            .name("q8-hot".into())
+-            .spawn(move || {
+-                let start = Instant::now();
+-                let (mut engine, cache) = Engine::open("worker");
+-                let room = unsafe { (engine.room)(engine.ctx) };
+-                eprintln!("hot_room_mib={}", room >> 20);
+-                assert!(
+-                    room >= (135 * k + 128) << 20,
+-                    "insufficient local D3D12 memory budget"
+-                );
+-                let keys: Vec<[i32; 2]> = files
+-                    .iter()
+-                    .zip(&layout)
+-                    .map(|(f, m)| {
+-                        std::array::from_fn(|part| {
+-                            let size = [GATE, DOWN][part];
+-                            let stride = size / 34 * 36;
+-                            let mut dst = vec![0u8; stride * k];
+-                            let mut tmp = Buffer::empty(size);
+-                            for (id, &slot) in m.iter().enumerate() {
+-                                if slot == u8::MAX {
+-                                    continue;
+-                                }
+-                                tmp.fill(&f[part], id);
+-                                let at = stride * slot as usize;
+-                                dst[at..at + stride]
+-                                    .copy_from_slice(&transpose_q8(tmp.slice(), [64, 16][part]));
+-                            }
+-                            let key = unsafe { cache(engine.ctx, dst.as_ptr(), dst.len()) };
+-                            assert!(key >= 0, "hot expert upload");
+-                            key
+-                        })
+-                    })
+-                    .collect();
+-                eprintln!(
+-                    "hot_k={k} hot_mib={} upload_ms={:.3}",
+-                    135 * k,
+-                    start.elapsed().as_secs_f64() * 1e3
+-                );
+-                unsafe { (engine.seal)(engine.ctx) };
+-                ready.send(()).unwrap();
+-                let mut busy = 0.0;
+-                for request in rx {
+-                    let begin = Instant::now();
+-                    let Request {
+-                        layer,
+-                        slots,
+-                        activations,
+-                        inputs,
+-                    } = request;
+-                    let n = slots.len();
+-                    let up = engine.dispatch(keys[layer][0], &[], &activations, n, 1024, 64, false);
+-                    let mut packed = Vec::with_capacity(n * 273);
+-                    let mut mid = [0f32; 512];
+-                    for (&slot, row) in slots.iter().zip(up.chunks_exact(1024)) {
+-                        for j in 0..512 {
+-                            mid[j] = silu(f32::from_bits(row[j])) * f32::from_bits(row[j + 512]);
+-                        }
+-                        packed.push(slot as u32);
+-                        q8::head_record_q16(&mid, &mut packed);
+-                    }
+-                    let down = engine.dispatch(keys[layer][1], &[], &packed, n, 2048, 16, false);
+-                    if verify {
+-                        for (i, &slot) in slots.iter().enumerate() {
+-                            let id = layout[layer].iter().position(|&v| v == slot).unwrap();
+-                            let mut g = Buffer::empty(GATE);
+-                            let mut d = Buffer::empty(DOWN);
+-                            g.fill(&files[layer][0], id);
+-                            d.fill(&files[layer][1], id);
+-                            let [expected] = q8::local_batch(g.slice(), [inputs[i].as_slice()]);
+-                            engine.check(&up[i * 1024..(i + 1) * 1024], &expected, "hot up");
+-                            let x: Vec<_> = (0..512)
+-                                .map(|j| silu(expected[j]) * expected[j + 512])
+-                                .collect();
+-                            let [expected] = q8::local_batch(d.slice(), [x.as_slice()]);
+-                            engine.check(&down[i * 2048..(i + 1) * 2048], &expected, "hot down");
+-                        }
+-                    }
+-                    busy += begin.elapsed().as_secs_f64() * 1e3;
+-                    tx.send(down).unwrap();
+-                }
+-                eprintln!(
+-                    "hot_dispatches={} hot_checked={} hot_busy_ms={busy:.3}",
+-                    engine.calls, engine.checked
+-                );
+-            })
+-            .expect("Q8 GPU queue");
+-        wait.recv().expect("GPU setup");
+-        Self {
+-            map,
+-            send: Some(send),
+-            receive,
+-            handle: Some(handle),
+-            verify,
+-            calls: 0,
+-            vectors: 0,
+-            wait: 0.,
+-        }
+-    }
+-    pub(in crate::host::qwen4) fn contains(&self, layer: usize, id: usize) -> bool {
+-        self.map[layer][id] != u8::MAX
+-    }
+-    pub(in crate::host::qwen4) fn start(
+-        &mut self,
+-        layer: usize,
+-        x: &[Vec<f32>],
+-        routes: &[Vec<usize>],
+-    ) -> Rows {
+-        let mut req = Request {
+-            layer,
+-            slots: vec![],
+-            activations: vec![],
+-            inputs: vec![],
+-        };
+-        let mut rows = Vec::new();
+-        for (row, ids) in routes.iter().enumerate() {
+-            let mut packed = Vec::new();
+-            for (rank, &id) in ids.iter().enumerate() {
+-                let slot = self.map[layer][id];
+-                if slot == u8::MAX {
+-                    continue;
+-                }
+-                if packed.is_empty() {
+-                    q8::head_record_q16(&x[row], &mut packed);
+-                }
+-                req.slots.push(slot);
+-                req.activations.push(slot as u32);
+-                req.activations.extend_from_slice(&packed);
+-                if self.verify {
+-                    req.inputs.push(x[row].clone());
+-                }
+-                rows.push((row, rank));
+-            }
+-        }
+-        if !rows.is_empty() {
+-            self.vectors += rows.len();
+-            self.calls += 1;
+-            self.send.as_ref().unwrap().send(req).unwrap();
+-        }
+-        rows
+-    }
+-    pub(in crate::host::qwen4) fn finish(&mut self) -> Vec<u32> {
+-        let t = Instant::now();
+-        let y = self.receive.recv().expect("hot expert completion");
+-        self.wait += t.elapsed().as_secs_f64() * 1e3;
+-        y
+-    }
+-}
+-impl Drop for Worker {
+-    fn drop(&mut self) {
+-        self.send.take();
+-        if let Some(handle) = self.handle.take() {
+-            handle.join().unwrap();
+-        }
+-        eprintln!(
+-            "hot_batches={} hot_vectors={} hot_wait_ms={:.3}",
+-            self.calls, self.vectors, self.wait
+-        );
+-    }
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-    #[test]
+-    #[should_panic(expected = "empty calibration layer")]
+-    fn rejects_empty_layer() {
+-        let row = vec!["0"; 256].join(" ");
+-        plan(&vec![row; 40].join("\n"), 24);
+-    }
+-
+-    #[test]
+-    #[should_panic]
+-    fn rejects_wrong_layer_count() {
+-        let row = vec!["1"; 256].join(" ");
+-        plan(&vec![row; 39].join("\n"), 24);
+-    }
+-
+-    #[test]
+-    fn capacity_is_per_layer() {
+-        let mut rows = Vec::new();
+-        for layer in 0..40 {
+-            let mut row = vec!["1"; 256];
+-            row[255 - layer] = "8";
+-            rows.push(row.join(" "));
+-        }
+-        for (layer, map) in plan(&rows.join("\n"), 42).iter().enumerate() {
+-            assert_eq!(map[255 - layer], 0);
+-            assert_eq!(map.iter().filter(|&&slot| slot != u8::MAX).count(), 42);
+-        }
+-    }
+-
+-    #[test]
+-    fn stable_ranking_preserves_global_expert_ids() {
+-        let mut counts = vec!["1"; 256];
+-        counts[255] = "3";
+-        counts[0] = "2";
+-        counts[128] = "3";
+-        let m = plan(&vec![counts.join(" "); 40].join("\n"), 3);
+-        for row in m {
+-            assert_eq!((row[128], row[255], row[0]), (0, 1, 2));
+-            assert_eq!(row.iter().filter(|&&v| v == u8::MAX).count(), 253);
+-        }
+-    }
+-}
+diff --git a/aios-inference-lab/src/host/qwen4/dx12/mod.rs b/aios-inference-lab/src/host/qwen4/dx12/mod.rs
+index a2956e3..51f5fc1 100644
+--- a/aios-inference-lab/src/host/qwen4/dx12/mod.rs
++++ b/aios-inference-lab/src/host/qwen4/dx12/mod.rs
+@@ -7,8 +7,6 @@ use super::{
+     weights::Weights,
+ };
+ use std::{collections::HashMap, ffi::c_void, os::windows::ffi::OsStrExt, time::Instant};
+-mod hot;
+-type CacheFn = unsafe extern "C" fn(Ptr, *const u8, usize) -> i32;
+ type Ptr = *mut c_void;
+ #[link(name = "kernel32")]
+ unsafe extern "system" {
+@@ -33,14 +31,10 @@ pub(super) struct Engine {
+     lib: Ptr,
+     ctx: Ptr,
+     run: Run,
+-    room: unsafe extern "C" fn(Ptr) -> usize,
+-    seal: unsafe extern "C" fn(Ptr),
+     destroy: unsafe extern "C" fn(Ptr),
+     keys: HashMap<String, i32>,
+     pub(super) attention: bool,
+     full_q8: bool,
+-    pub(super) hot: Option<hot::Worker>,
+-    worker: bool,
+     stream: bool,
+     layers: Vec<[i32; 2]>,
+     verify: bool,
+@@ -58,8 +52,48 @@ impl Engine {
+             "AIOS_Q4_DX12 expects gpu, mixed, head or off"
+         );
+         let start = Instant::now();
+-        let (mut engine, cache) = Self::open(mode);
+-        let ctx = engine.ctx;
++        let file = std::env::current_exe()
++            .unwrap()
++            .with_file_name("aios_dx12.dll");
++        let path: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
++        let lib = unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), 0x800) };
++        assert!(
++            !lib.is_null(),
++            "cannot load {}: {}",
++            file.display(),
++            std::io::Error::last_os_error()
++        );
++        macro_rules! sym {
++            ($name:literal,$ty:ty) => {{
++                let p = unsafe { GetProcAddress(lib, concat!($name, "\0").as_ptr()) };
++                assert!(!p.is_null());
++                unsafe { std::mem::transmute::<Ptr, $ty>(p) }
++            }};
++        }
++        let create = sym!("dx_create", unsafe extern "C" fn() -> Ptr);
++        let cache = sym!(
++            "dx_cache",
++            unsafe extern "C" fn(Ptr, *const u8, usize) -> i32
++        );
++        let ctx = unsafe { create() };
++        assert!(!ctx.is_null(), "Direct3D 12 device initialization failed");
++        let mut engine = Self {
++            lib,
++            ctx,
++            run: sym!("dx_run_v2", Run),
++            destroy: sym!("dx_destroy", unsafe extern "C" fn(Ptr)),
++            keys: HashMap::new(),
++            attention: mode != "head",
++            full_q8: q8::weight_format() == q8::WeightFormat::Q8,
++            stream: mode == "gpu",
++            layers: vec![],
++            verify: std::env::var("AIOS_DX_VERIFY").as_deref() == Ok("1"),
++            calls: 0,
++            heads: 0,
++            vectors: 0,
++            bytes: 0,
++            checked: 0,
++        };
+         let mut total = 0;
+         for (k, bytes) in &w.matrices {
+             let attention = k.contains(".self_attn.") || k.contains(".linear_attn.");
+@@ -100,13 +134,6 @@ impl Engine {
+             }
+             engine.layers.push(keys);
+         }
+-        if engine.full_q8 {
+-            unsafe { (engine.seal)(engine.ctx) };
+-        }
+-        if let Ok(profile) = std::env::var("AIOS_LAB_HOT_PROFILE") {
+-            assert!(engine.full_q8 && mode == "head");
+-            engine.hot = Some(hot::Worker::new(w, &profile, engine.verify));
+-        }
+         eprintln!("dx12_expert_layers={count}");
+         eprintln!(
+             "dx12_mode={mode} matrices={} bytes={total} verify={} init_ms={:.3}",
+@@ -116,55 +143,6 @@ impl Engine {
+         );
+         engine
+     }
+-    fn open(mode: &str) -> (Self, CacheFn) {
+-        let file = std::env::current_exe()
+-            .unwrap()
+-            .with_file_name("aios_dx12.dll");
+-        let path: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
+-        let lib = unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), 0x800) };
+-        assert!(
+-            !lib.is_null(),
+-            "cannot load {}: {}",
+-            file.display(),
+-            std::io::Error::last_os_error()
+-        );
+-        macro_rules! sym {
+-            ($name:literal,$ty:ty) => {{
+-                let p = unsafe { GetProcAddress(lib, concat!($name, "\0").as_ptr()) };
+-                assert!(!p.is_null());
+-                unsafe { std::mem::transmute::<Ptr, $ty>(p) }
+-            }};
+-        }
+-        let create = sym!("dx_create", unsafe extern "C" fn() -> Ptr);
+-        let cache = sym!(
+-            "dx_cache",
+-            unsafe extern "C" fn(Ptr, *const u8, usize) -> i32
+-        );
+-        let ctx = unsafe { create() };
+-        assert!(!ctx.is_null(), "Direct3D 12 device initialization failed");
+-        let engine = Self {
+-            lib,
+-            ctx,
+-            run: sym!("dx_run_v3", Run),
+-            room: sym!("dx_room", unsafe extern "C" fn(Ptr) -> usize),
+-            seal: sym!("dx_seal", unsafe extern "C" fn(Ptr)),
+-            destroy: sym!("dx_destroy", unsafe extern "C" fn(Ptr)),
+-            keys: HashMap::new(),
+-            attention: mode != "head",
+-            full_q8: q8::weight_format() == q8::WeightFormat::Q8,
+-            hot: None,
+-            worker: mode == "worker",
+-            stream: mode == "gpu",
+-            layers: vec![],
+-            verify: std::env::var("AIOS_DX_VERIFY").as_deref() == Ok("1"),
+-            calls: 0,
+-            heads: 0,
+-            vectors: 0,
+-            bytes: 0,
+-            checked: 0,
+-        };
+-        (engine, cache)
+-    }
+     fn dispatch(
+         &mut self,
+         key: i32,
+@@ -178,12 +156,7 @@ impl Engine {
+         assert!((1..=128).contains(&n) && (1..=256).contains(&blocks));
+         assert!(rows > 0 && rows <= 248320 && rows % 16 == 0 && (!reduce || rows % 128 == 0));
+         let stride = if self.full_q8 {
+-            assert!(key >= 0 && weights.is_empty());
+-            if self.worker {
+-                assert!(!reduce && matches!((rows, blocks), (1024, 64) | (2048, 16)));
+-            } else {
+-                assert!(rows == 248320 && blocks == 64 && n <= 16);
+-            }
++            assert!(key >= 0 && weights.is_empty() && rows == 248320 && blocks == 64 && n <= 16);
+             17 * blocks + 1
+         } else {
+             10 * blocks + 1
+@@ -385,12 +358,10 @@ impl Engine {
+ }
+ impl Drop for Engine {
+     fn drop(&mut self) {
+-        if !self.worker {
+-            eprintln!(
+-                "dx12_calls={} heads={} experts={} streamed={} checked={}",
+-                self.calls, self.heads, self.vectors, self.bytes, self.checked
+-            );
+-        }
++        eprintln!(
++            "dx12_calls={} heads={} experts={} streamed={} checked={}",
++            self.calls, self.heads, self.vectors, self.bytes, self.checked
++        );
+         unsafe {
+             (self.destroy)(self.ctx);
+             FreeLibrary(self.lib);
+@@ -398,15 +369,14 @@ impl Drop for Engine {
+     }
+ }
+ 
++
+ // Adjacent shader lanes read adjacent words. Preserve the exact half scale
+ // and all signed bytes; two padding bytes keep all loads word-aligned.
+ fn transpose_q8(src: &[u8], blocks: usize) -> Vec<u8> {
+     assert!(blocks > 0 && src.len() % (32 * blocks * 34) == 0);
+     let mut dst = vec![0u8; src.len() / 34 * 36];
+-    for (rows, target) in src
+-        .chunks_exact(32 * blocks * 34)
+-        .zip(dst.chunks_exact_mut(32 * blocks * 36))
+-    {
++    for (rows, target) in src.chunks_exact(32 * blocks * 34)
++        .zip(dst.chunks_exact_mut(32 * blocks * 36)) {
+         for (i, block) in rows.chunks_exact(34).enumerate() {
+             let start = (i % blocks) * 32 * 36 + (i / blocks) * 4;
+             target[start..start + 2].copy_from_slice(&block[..2]);
+@@ -426,9 +396,7 @@ mod tests {
+     #[test]
+     fn all_q8_scales_and_signed_bytes_survive_transpose() {
+         let blocks = 64;
+-        let raw: Vec<u8> = (0..96 * blocks * 34)
+-            .map(|i| (i * 137 + i / 67) as u8)
+-            .collect();
++        let raw: Vec<u8> = (0..96 * blocks * 34).map(|i| (i * 137 + i / 67) as u8).collect();
+         let packed = transpose_q8(&raw, blocks);
+         assert_eq!(packed.len(), 96 * blocks * 36);
+         for row in 0..96 {
+diff --git a/aios-inference-lab/src/host/qwen4/dx12/backend.cpp b/aios-inference-lab/src/host/qwen4/dx12/backend.cpp
+index 4daaffa..fd58bcc 100644
+--- a/aios-inference-lab/src/host/qwen4/dx12/backend.cpp
++++ b/aios-inference-lab/src/host/qwen4/dx12/backend.cpp
+@@ -19,7 +19,6 @@ static void check(HRESULT hr) {
+     }
+ }
+ struct Backend {
+-    ComPtr<IDXGIAdapter3> local;
+     ComPtr<ID3D12Device> dev;
+     ComPtr<ID3D12CommandQueue> queue;
+     ComPtr<ID3D12CommandAllocator> alloc;
+@@ -51,7 +50,6 @@ struct Backend {
+         check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+         ComPtr<IDXGIAdapter1> adapter;
+         check(factory->EnumAdapterByGpuPreference(0,DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,IID_PPV_ARGS(&adapter)));
+-        check(adapter.As(&local));
+         DXGI_ADAPTER_DESC1 desc={};
+         check(adapter->GetDesc1(&desc));
+         if(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) throw E_FAIL;
+@@ -121,16 +119,8 @@ API Backend* dx_create(){
+     catch(...){ delete b; return nullptr; }
+ }
+ API void dx_destroy(Backend* b){ delete b; }
+-// Keep one staging buffer only while uploading the permanent Q8 weights.
+-API size_t dx_room(Backend* b){
+-    DXGI_QUERY_VIDEO_MEMORY_INFO info={};
+-    if(FAILED(b->local->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info))
+-        || info.Budget<=info.CurrentUsage)return 0;
+-    return size_t(info.Budget-info.CurrentUsage);
+-}
+-API void dx_seal(Backend* b){b->upload.Reset();}
+ API int dx_cache(Backend* b,const void* src,size_t n){
+-    if(!b->upload || !n || n>576*Backend::MiB) return -1;
++    if(!n || n>576*Backend::MiB) return -1;
+     try {
+         Buffer w=b->buffer(n,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
+         constexpr size_t chunk=288*Backend::MiB;
+@@ -147,17 +137,12 @@ API int dx_cache(Backend* b,const void* src,size_t n){
+         return int(b->weights.size()-1);
+     } catch(...){return -1;}
+ }
+-API int dx_run_v3(Backend* b,int key,const unsigned char* const* slices,unsigned count,
++API int dx_run_v2(Backend* b,int key,const unsigned char* const* slices,unsigned count,
+                const uint32_t* x,unsigned batch,unsigned rows,unsigned blocks,
+                unsigned reduce,void* result){
+     const bool q8=(reduce & 2)!=0;
+     reduce &= 1;
+-    if(q8){
+-        bool vocab=rows==248320 && blocks==64 && batch<=16;
+-        bool expert=!reduce && batch<=128 &&
+-                    ((rows==1024 && blocks==64) || (rows==2048 && blocks==16));
+-        if(key<0 || (!vocab && !expert))return -1;
+-    }
++    if(q8 && (key<0 || rows!=248320 || batch>16 || blocks!=64)) return -1;
+     const size_t mat=size_t(rows)*blocks*(q8?36:18);
+     const size_t stride=blocks*(q8?17:10)+1;
+     const size_t n=size_t(batch)*stride*4;
+@@ -168,7 +153,6 @@ API int dx_run_v3(Backend* b,int key,const unsigned char* const* slices,unsigned
+         auto w=b->upload.Get();
+         D3D12_RANGE empty={0,0};
+         if(key<0){
+-            if(!w)return -1;
+             void* dst=nullptr;
+             check(w->Map(0,&empty,&dst));
+             for(unsigned i=0;i<count;++i)
+@@ -177,9 +161,10 @@ API int dx_run_v3(Backend* b,int key,const unsigned char* const* slices,unsigned
+             w->Unmap(0,&written);
+         } else {
+             w=b->weights.at(key).Get();
+-            const auto width=w->GetDesc().Width;
+-            if(!mat || width%mat || width/mat>256) return -1;
+-            for(unsigned i=0;i<batch;++i) if(x[i*stride]>=width/mat) return -1;
++            if(w->GetDesc().Width!=mat && w->GetDesc().Width!=mat*256) return -1;
++            if(w->GetDesc().Width==mat){
++                for(unsigned i=0;i<batch;++i) if(x[i*stride]) return -1;
++            }
+         }
+         Backend::write(b->input,x,n);
+         b->begin();
+diff --git a/aios-inference-lab/src/host/qwen4/dx12/stripe.hlsl b/aios-inference-lab/src/host/qwen4/dx12/stripe.hlsl
+index af4b60f..9d1422b 100644
+--- a/aios-inference-lab/src/host/qwen4/dx12/stripe.hlsl
++++ b/aios-inference-lab/src/host/qwen4/dx12/stripe.hlsl
+@@ -12,8 +12,7 @@ void main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
+     if (r >= rows) return; // reduction is only used on full groups
+ #ifdef Q8_HEAD
+     uint base = pos * (blocks * 17 + 1) * 4 + 4;
+-    uint slot8 = X.Load(base - 4);
+-    uint w = ((slot8 * rows + r) / 32) * blocks * 1152 + (r % 32) * 4;
++    uint w = (r / 32) * blocks * 1152 + (r % 32) * 4;
+     precise float sums[16];
+     [unroll] for (uint j=0; j<16; ++j) sums[j]=0.0f;
+     for (uint b=0; b<blocks; ++b) {

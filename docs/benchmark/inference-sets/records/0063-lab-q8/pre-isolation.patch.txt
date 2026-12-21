@@ -1,0 +1,318 @@
+diff --git a/aios-inference/src/host/q8.rs b/aios-inference/src/host/q8.rs
+index f6f1134..de2376f 100644
+--- a/aios-inference/src/host/q8.rs
++++ b/aios-inference/src/host/q8.rs
+@@ -240,7 +240,7 @@ struct ActQ8 {
+ /// One activation record for the Stripe16 CUDA kernel, in native word order.
+ #[cfg(target_feature = "avx512vnni")]
+ pub(super) fn head_record(x: &[f32], dst: &mut Vec<u32>) {
+-    assert_eq!(x.len(), 2048);
++    assert!(x.len() % 32 == 0 && (32..=8192).contains(&x.len()));
+     with_acts_q8([x], |a| {
+         let v = &a[0];
+         dst.extend(v.q.chunks_exact(4).map(|q| {
+diff --git a/aios-inference/src/host/qwen4/mod.rs b/aios-inference/src/host/qwen4/mod.rs
+index de88469..f800508 100644
+--- a/aios-inference/src/host/qwen4/mod.rs
++++ b/aios-inference/src/host/qwen4/mod.rs
+@@ -15,6 +15,8 @@ use std::{
+ };
+ pub mod channel;
+ mod columns;
++#[cfg(target_feature = "avx512vnni")]
++mod dx12;
+ pub mod expert;
+ mod layout;
+ pub mod model;
+@@ -173,6 +175,8 @@ pub fn run(args: Vec<String>) {
+             let mut decoder = model::Decoder {
+                 #[cfg(target_feature = "avx512vnni")]
+                 gpu_head: None,
++                #[cfg(target_feature = "avx512vnni")]
++                dx: None,
+                 depth,
+                 budget: crate::host::scheduler::DepthBudget::new(latency_ms),
+                 rolling,
+@@ -222,6 +226,20 @@ pub fn run(args: Vec<String>) {
+                     retain_corrections,
+                 )
+             });
++            if std::env::var("AIOS_CPU_Q8_MMAP").as_deref() == Ok("1") {
++                assert!(joint_waves && !force_q4, "Q8 mmap requires Q8 joint waves");
++                decoder.w.map_main_experts();
++            }
++            let dx_mode = std::env::var("AIOS_Q4_DX12").unwrap_or_else(|_| "off".into());
++            if !matches!(dx_mode.as_str(), "0" | "off") {
++                assert!(matches!(std::env::var("AIOS_Q4_GPU_HEAD").as_deref(), Err(_) | Ok("0" | "off"))
++                    && joint_waves && q8::q4_stripe16_enabled() && decoder.w.mapped_experts() && residual.is_none(),
++                    "DX12 requires joint Stripe16 Q4, mmap, no residual or CUDA head");
++                #[cfg(target_feature = "avx512vnni")]
++                {
++                    decoder.dx = Some(dx12::Engine::new(&decoder.w, &dx_mode));
++                }
++            }
+             match std::env::var("AIOS_Q4_GPU_HEAD").as_deref() {
+                 Err(_) | Ok("0" | "off") => {}
+                 Ok(mode @ ("1" | "verify")) => {
+diff --git a/aios-inference/src/host/qwen4/model.rs b/aios-inference/src/host/qwen4/model.rs
+index 3f5c80c..5dc361a 100644
+--- a/aios-inference/src/host/qwen4/model.rs
++++ b/aios-inference/src/host/qwen4/model.rs
+@@ -8,6 +8,8 @@ use crate::host::{Precision, adaptive::Vector};
+ use std::{collections::VecDeque, sync::OnceLock};
+ type V = Vec<f32>;
+ mod schedule;
++mod top;
++use top::top_id;
+ fn dot(x: &[f32], y: &[f32]) -> f32 {
+     #[cfg(target_feature = "avx512f")]
+     if x.len() >= 16 {
+@@ -399,6 +401,8 @@ impl Shared<'_> {
+     }
+ }
+ struct Layer<'a> {
++    #[cfg(target_feature = "avx512vnni")]
++    dx: Option<&'a mut super::dx12::Engine>,
+     w: &'a Weights,
+     pool: &'a mut Pool,
+     prefix: String,
+@@ -412,6 +416,13 @@ impl Layer<'_> {
+         &self.w.vectors[&format!("{}{k}", self.prefix)]
+     }
+     fn batch<const N: usize>(&mut self, k: &str, x: &[V; N]) -> [V; N] {
++        #[cfg(target_feature = "avx512vnni")]
++        if let Some(engine) = self.dx.as_mut().filter(|engine| engine.attention) {
++            let name = format!("{}{k}.weight", self.prefix);
++            if let Some(y) = engine.project(&name, &self.w.matrices[&name], x) {
++                return y;
++            }
++        }
+         if N == 1 {
+             return std::array::from_fn(|i| self.mv(k, &x[i]));
+         }
+@@ -419,6 +430,10 @@ impl Layer<'_> {
+         q8::batch_post(self.pool, w, x.each_ref().map(Vec::as_slice), |_, _, _| {})
+     }
+     fn fused<const N: usize, const M: usize>(&mut self, ks: [&str; M], x: &[V; N]) -> [[V; N]; M] {
++        #[cfg(target_feature = "avx512vnni")]
++        if self.dx.as_ref().is_some_and(|engine| engine.attention) && matches!(ks[0], "self_attn.q_proj" | "linear_attn.in_proj_qkv") {
++            return ks.map(|k| self.batch(k, x));
++        }
+         let ws = ks.map(|k| self.w.matrices[&format!("{}{k}.weight", self.prefix)].as_slice());
+         q8::batch_fused(self.pool, ws, x.each_ref().map(Vec::as_slice))
+     }
+@@ -844,8 +859,9 @@ impl Layer<'_> {
+                     for &i in active.iter().skip(tid).step_by(n) {
+                         results[i].get_or_init(|| {
+                             let id = ids[i];
+-                            let g = &g_all[id * super::expert::GATE_Q4..(id + 1) * super::expert::GATE_Q4];
+-                            let d = &d_all[id * super::expert::DOWN_Q4..(id + 1) * super::expert::DOWN_Q4];
++                            let (gs, ds) = (g_all.len() / 256, d_all.len() / 256);
++                            let g = &g_all[id * gs..(id + 1) * gs];
++                            let d = &d_all[id * ds..(id + 1) * ds];
+                             if let Some((batch, pos)) = shared {
+                                 batch.evaluate_slices(id, g, d, pos)
+                             } else {
+@@ -1040,6 +1056,8 @@ fn inject(x: &mut [f32], y: &[f32], g: &[f32]) {
+ }
+ 
+ pub struct Decoder {
++    #[cfg(target_feature = "avx512vnni")]
++    pub(super) dx: Option<super::dx12::Engine>,
+     #[cfg(target_feature = "avx512vnni")]
+     pub(super) gpu_head: Option<crate::host::gpu::qwen4_head::Head>,
+     pub depth: usize,
+@@ -1166,6 +1184,8 @@ impl Decoder {
+             let mut layer = Layer {
+                 w: &self.w,
+                 pool: &mut self.pool,
++                #[cfg(target_feature = "avx512vnni")]
++                dx: self.dx.as_mut(),
+                 prefix: format!("layers.{i}."),
+             };
+             if i == 1 {
+@@ -1350,9 +1370,18 @@ impl Decoder {
+         let mut last = Layer {
+             w: &self.w,
+             pool: &mut self.pool,
++            #[cfg(target_feature = "avx512vnni")]
++            dx: None,
+             prefix: String::new(),
+         };
+         let (h, _) = last.mix("hyper_connection_mixer", &x, false);
++        #[cfg(target_feature = "avx512vnni")]
++        if let Some(engine) = &mut self.dx {
++            let ids = engine.predict(&self.w.matrices["lm_head.weight"], &h);
++            stats.head_reused += N - 1;
++            stats.head_ms += start.elapsed().as_secs_f64() * 1000.;
++            return (ids, x);
++        }
+         let logits = if stats.wave_weights == WaveWeights::All {
+             stats.head_reused += N - 1;
+             #[cfg(target_feature = "avx512vnni")]
+@@ -1374,15 +1403,7 @@ impl Decoder {
+             std::array::from_fn(|j| last.mv("lm_head", &h[j]))
+         };
+         stats.head_ms += start.elapsed().as_secs_f64() * 1000.;
+-        let ids = logits.map(|scores| {
+-            assert!(scores.iter().all(|v| v.is_finite()));
+-            scores
+-                .iter()
+-                .enumerate()
+-                .max_by(|a, b| a.1.total_cmp(b.1))
+-                .unwrap()
+-                .0
+-        });
++        let ids = logits.map(|scores| top_id(&scores));
+         (ids, x)
+     }
+     // Shift the token by one while preserving the backbone position. The
+@@ -1400,6 +1421,8 @@ impl Decoder {
+         let mut layer = Layer {
+             w: &self.w,
+             pool: &mut self.pool,
++            #[cfg(target_feature = "avx512vnni")]
++            dx: None,
+             prefix: "mtp.".into(),
+         };
+         let emb = norm(
+diff --git a/aios-inference/src/host/qwen4/model/schedule.rs b/aios-inference/src/host/qwen4/model/schedule.rs
+index 0d566f6..190a8cd 100644
+--- a/aios-inference/src/host/qwen4/model/schedule.rs
++++ b/aios-inference/src/host/qwen4/model/schedule.rs
+@@ -107,24 +107,51 @@ impl Layer<'_> {
+         stats.jobs += jobs.len();
+         stats.shared += 8 * N - jobs.len();
+         stats.dense_reused += N - 1;
+-        if policy.is_none()
+-            && let Some(mmap) = &files[0].mmap
+-        {
++        if let Some(mmap) = &files[0].mmap {
++            // Retain the same per-channel decisions and correction queue as the
++            // buffered route. Only the two base matrices change placement.
++            if let Some(p) = policy {
++                for job in &mut jobs {
++                    let r = Resident::scheduled(p.clone(), job.id);
++                    job.queued = r.submit(
++                        readers.corrections.get_or_insert_with(Async::new),
++                        job.id,
++                        job.slots.iter().map(|&(i, _)| inputs.z[i].as_slice()),
++                    );
++                    stats.queued += usize::from(job.queued);
++                    job.pending = Some(r);
++                }
++            }
+             let mut out = self.dense_shared(x);
+             let next = AtomicUsize::new(0);
+             let g_all = mmap[0].as_slice();
+             let d_all = mmap[1].as_slice();
++            #[cfg(target_feature = "avx512vnni")]
++            if let Some(engine) = self.dx.as_mut().filter(|engine| engine.handles(layer)) {
++                let values = engine.experts(layer, x, &routes, g_all, d_all);
++                for (i, v) in values.chunks_exact(2048).enumerate() {
++                    let weight = scores[i / 8][i % 8];
++                    for (a, b) in out[i / 8].iter_mut().zip(v) {
++                        *a += f32::from_bits(*b) * weight;
++                    }
++                }
++                return out;
++            }
++            let (gs, ds) = (g_all.len() / 256, d_all.len() / 256);
+             self.pool.scope(jobs.len(), |_, _| {
+                 while let Some(j) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+-                    let g = &g_all
+-                        [j.id * super::super::expert::GATE_Q4..(j.id + 1) * super::super::expert::GATE_Q4];
+-                    let d = &d_all
+-                        [j.id * super::super::expert::DOWN_Q4..(j.id + 1) * super::super::expert::DOWN_Q4];
++                    let g = &g_all[j.id * gs..(j.id + 1) * gs];
++                    let d = &d_all[j.id * ds..(j.id + 1) * ds];
+                     for s in j.slots.chunks(8) {
+                         macro_rules! run_n {
+                             ($k:literal) => {{
+                                 let xs: [&[f32]; $k] = std::array::from_fn(|t| inputs.x[s[t].0].as_slice());
+-                                let y = super::super::channel::guided::residual::tiled(g, d, xs, false, None);
++                                let y = if let Some(r) = &j.pending {
++                                    let z = std::array::from_fn(|t| inputs.z[s[t].0].as_slice());
++                                    r.compute::<$k, true>(j.id, g, d, xs, z)
++                                } else {
++                                    super::super::channel::guided::residual::tiled(g, d, xs, false, None)
++                                };
+                                 for ((row, rank), v) in s.iter().zip(y) {
+                                     inputs.values[*row][*rank].set(v).unwrap();
+                                 }
+diff --git a/aios-inference/src/host/qwen4/sparse.rs b/aios-inference/src/host/qwen4/sparse.rs
+index cb1833a..57b6936 100644
+--- a/aios-inference/src/host/qwen4/sparse.rs
++++ b/aios-inference/src/host/qwen4/sparse.rs
+@@ -142,6 +142,8 @@ pub(super) fn replay(
+     let mut decoder = Decoder {
+         #[cfg(target_feature = "avx512vnni")]
+         gpu_head: None,
++        #[cfg(target_feature = "avx512vnni")]
++        dx: None,
+         depth: 1,
+         budget: crate::host::scheduler::DepthBudget::new(0),
+         rolling: false,
+diff --git a/aios-inference/src/host/qwen4/waves/joint.rs b/aios-inference/src/host/qwen4/waves/joint.rs
+index 3f5e188..148f8a4 100644
+--- a/aios-inference/src/host/qwen4/waves/joint.rs
++++ b/aios-inference/src/host/qwen4/waves/joint.rs
+@@ -79,6 +79,11 @@ pub(super) fn execute(
+         ..Default::default()
+     };
+     let mut draft = Stats::default();
++    let first_margin = std::env::var("AIOS_CPU_MTP_MARGIN").map_or(1.5, |s| {
++        let margin = s.parse::<f32>().expect("MTP confidence margin");
++        assert!(margin.is_finite() && margin >= 0.);
++        margin
++    });
+     let (depth_cap, auto_depth) = match std::env::var("AIOS_CPU_WAVE_DEPTH").as_deref() {
+         Ok("auto") | Err(_) => (4usize, true),
+         Ok(s) => (s.parse::<usize>().expect("wave depth 1..4 or auto"), false),
+@@ -193,7 +198,7 @@ pub(super) fn execute(
+                 .unwrap();
+             scored += 1;
+             base[i] = v.draft.kv.len();
+-            if margin >= 1.5 && !matches!(id, 248044 | 248046) {
++            if margin >= first_margin && !matches!(id, 248044 | 248046) {
+                 v.ids.push(id);
+                 tails[i] = Some((id, margin, h));
+                 slots -= 1;
+diff --git a/aios-inference/src/host/qwen4/weights.rs b/aios-inference/src/host/qwen4/weights.rs
+index 6db5fce..0f041d6 100644
+--- a/aios-inference/src/host/qwen4/weights.rs
++++ b/aios-inference/src/host/qwen4/weights.rs
+@@ -407,6 +407,33 @@ pub struct Weights {
+     hot_tables: Vec<MmapView>,
+ }
+ impl Weights {
++    // Map the files after residual installation so each layer uses its real
++    // row layout. The MTP cache stays on its separate bounded path.
++    pub(super) fn map_main_experts(&mut self) {
++        use super::channel::guided::residual::{BASE_GATE, BASE_DOWN};
++        assert_eq!(self.experts.len(), 40);
++        let mut mixed = 0;
++        for lanes in &mut self.experts {
++            let first = &lanes[0];
++            assert!(!first.columns && first.alternate.is_none() && first.guided.is_none());
++            let sizes = if first.residual.is_some() {
++                mixed += 1;
++                [BASE_GATE, BASE_DOWN]
++            } else {
++                [super::expert::GATE, super::expert::DOWN]
++            };
++            let views = std::array::from_fn(|k| {
++                let f = first.files[k].try_clone().expect("duplicate expert file");
++                assert_eq!(f.metadata().unwrap().len(), (256 * sizes[k]) as u64);
++                Arc::new(MmapView::map_file(f, Path::new("Q8 routed expert")))
++            });
++            for lane in lanes {
++                lane.mmap = Some(views.clone());
++            }
++        }
++        eprintln!("cpu_mapped_layers=40 residual_layers={mixed}");
++    }
++
+     pub fn load(root: &Path, dest: &Path, index: &Index) -> Self {
+         let mut result = Self {
+             matrices: HashMap::new(),

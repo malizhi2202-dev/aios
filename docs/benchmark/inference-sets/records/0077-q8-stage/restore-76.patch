@@ -1,0 +1,211 @@
+diff --git a/aios-inference-lab/src/host/qwen4/dx12/hot.rs b/aios-inference-lab/src/host/qwen4/dx12/hot.rs
+index bf023c0..2df376c 100644
+--- a/aios-inference-lab/src/host/qwen4/dx12/hot.rs
++++ b/aios-inference-lab/src/host/qwen4/dx12/hot.rs
+@@ -19,54 +19,9 @@ struct Request {
+     inputs: Vec<Vec<f32>>,
+ }
+ type Files = [Arc<File>; 2];
+-
+-// CPU-only route order after grouping and GPU filtering. The trace holds
+-// neither prompts nor activations. Only calibration writes one file on exit.
+-struct StageCache {
+-    protected: Vec<[bool; 256]>,
+-    counts: [usize; 2],
+-    skipped: [usize; 2],
+-}
+-impl StageCache {
+-    fn parse(data: &str, map: &[[u8; 256]]) -> Self {
+-        let mut rows = data.lines();
+-        assert_eq!(rows.next(), Some("q8-stage-v1"));
+-        let mut protected = Vec::with_capacity(80);
+-        let mut counts = [0; 2];
+-        for (phase, count) in counts.iter_mut().enumerate() {
+-            for (layer, gpu) in map.iter().enumerate() {
+-                let mut row = [false; 256];
+-                let mut fields = rows.next().expect("missing stage layer")
+-                    .split_whitespace().map(|v| v.parse::<usize>().expect("stage field"));
+-                assert_eq!((fields.next(), fields.next()), (Some(phase), Some(layer)));
+-                for id in fields {
+-                    assert!(id < 256 && !row[id] && gpu[id] == u8::MAX, "invalid CPU expert");
+-                    row[id] = true;
+-                }
+-                let n = row.iter().filter(|&&v| v).count();
+-                assert!(n <= 64);
+-                if layer == 0 { *count = n; }
+-                assert_eq!(n, *count);
+-                protected.push(row);
+-            }
+-        }
+-        assert!(protected.len() == 80 && rows.next().is_none());
+-        Self { protected, counts, skipped: [0; 2] }
+-    }
+-    fn victim(&mut self, layer: usize, phase: usize,
+-        mut ids: impl ExactSizeIterator<Item=usize> + DoubleEndedIterator) -> Option<usize> {
+-        let last = ids.len().checked_sub(1)?;
+-        let keep = &self.protected[phase * 40 + layer];
+-        let idx = ids.rposition(|id| !keep[id]).unwrap_or(last);
+-        self.skipped[phase] += usize::from(idx != last);
+-        Some(idx)
+-    }
+-}
+ type Rows = Vec<(usize, usize)>;
+ 
+ pub(in crate::host::qwen4) struct Worker {
+-    stage: Option<StageCache>,
+-    trace: Option<(File, Vec<u8>, usize)>,
+     pub(in crate::host::qwen4) limits: Option<[usize; 40]>,
+     pub(in crate::host::qwen4) peak: [usize; 40],
+     map: Vec<[u8; 256]>,
+@@ -254,16 +209,7 @@ impl Worker {
+             })
+             .expect("Q8 GPU queue");
+         let map = wait.recv().expect("GPU setup");
+-        let stage = std::env::var_os("AIOS_LAB_STAGE_CACHE").map(|path| {
+-            StageCache::parse(&std::fs::read_to_string(path).expect("stage plan"), &map)
+-        });
+-        let trace = std::env::var_os("AIOS_LAB_STAGE_TRACE").map(|path| {
+-            (File::create_new(path).expect("new stage trace"), b"Q8T2".to_vec(), 0)
+-        });
+-        assert!(stage.is_none() || trace.is_none(), "calibrate without a policy");
+         Self {
+-            stage,
+-            trace,
+             limits,
+             peak: [0; 40],
+             map,
+@@ -276,27 +222,6 @@ impl Worker {
+             wait: 0.,
+         }
+     }
+-    pub(in crate::host::qwen4) fn record(&mut self, layer: usize, after_first: bool,
+-        initial: impl ExactSizeIterator<Item=usize>,
+-        jobs: impl ExactSizeIterator<Item=(usize, usize)>) {
+-        if let Some((_, bytes, seeded)) = self.trace.as_mut() {
+-            // The common header has already populated the CPU LRU via forward().
+-            if *seeded < 40 {
+-                assert_eq!(layer, *seeded);
+-                bytes.push(u8::try_from(initial.len()).unwrap());
+-                bytes.extend(initial.map(|id| u8::try_from(id).unwrap()));
+-                *seeded += 1;
+-            }
+-            bytes.extend([after_first as u8, layer as u8, u8::try_from(jobs.len()).unwrap()]);
+-            for (id, n) in jobs {
+-                bytes.extend([id as u8, u8::try_from(n).unwrap()]);
+-            }
+-        }
+-    }
+-    pub(in crate::host::qwen4) fn victim(&mut self, layer: usize, phase: usize,
+-        ids: impl ExactSizeIterator<Item=usize> + DoubleEndedIterator) -> Option<usize> {
+-        self.stage.as_mut()?.victim(layer, phase, ids)
+-    }
+     pub(in crate::host::qwen4) fn contains(&self, layer: usize, id: usize) -> bool {
+         self.map[layer][id] != u8::MAX
+     }
+@@ -350,15 +275,6 @@ impl Worker {
+ }
+ impl Drop for Worker {
+     fn drop(&mut self) {
+-        if let Some((mut file, bytes, _)) = self.trace.take() {
+-            use std::io::Write;
+-            file.write_all(&bytes).expect("write stage trace");
+-            eprintln!("stage_trace_bytes={}", bytes.len());
+-        }
+-        if let Some(s) = &self.stage {
+-            eprintln!("stage_pre={} stage_gen={} pre_skip={} gen_skip={}",
+-                s.counts[0], s.counts[1], s.skipped[0], s.skipped[1]);
+-        }
+         if let Some(limits) = self.limits {
+             eprintln!("cpu_limits={limits:?} peak_slots={:?}", self.peak);
+         }
+@@ -377,26 +293,6 @@ impl Drop for Worker {
+ mod tests {
+     use super::*;
+     #[test]
+-    fn stage_protection_changes_without_moving_cached_weights() {
+-        let mut text = String::from("q8-stage-v1\n");
+-        for phase in 0..2 {
+-            for layer in 0..40 {
+-                text.push_str(&format!("{phase} {layer} {}\n", phase + 3));
+-            }
+-        }
+-        let mut policy = StageCache::parse(&text, &[[u8::MAX; 256]; 40]);
+-        assert_eq!(policy.victim(0, 0, [2, 4, 3].into_iter()), Some(1));
+-        assert_eq!(policy.victim(0, 1, [2, 4, 3].into_iter()), Some(2));
+-        assert_eq!(policy.victim(0, 1, [4].into_iter()), Some(0));
+-        assert_eq!(policy.victim(0, 0, [].into_iter()), None);
+-        assert_eq!(policy.skipped, [1, 0]);
+-    }
+-    #[test]
+-    #[should_panic(expected = "invalid CPU expert")]
+-    fn stage_rejects_gpu_experts() {
+-        StageCache::parse("q8-stage-v1\n0 0 7\n", &[[0; 256]; 40]);
+-    }
+-    #[test]
+     #[should_panic(expected = "empty calibration layer")]
+     fn rejects_empty_layer() {
+         let row = vec!["0"; 256].join(" ");
+diff --git a/aios-inference-lab/src/host/qwen4/model/schedule.rs b/aios-inference-lab/src/host/qwen4/model/schedule.rs
+index 70f5fd5..95f4aac 100644
+--- a/aios-inference-lab/src/host/qwen4/model/schedule.rs
++++ b/aios-inference-lab/src/host/qwen4/model/schedule.rs
+@@ -257,8 +257,6 @@ impl Layer<'_> {
+         let hot_rows = if let Some(hot) = self.dx.as_deref_mut().and_then(|dx| dx.hot.as_mut()) {
+             let rows = hot.start(layer, x, &routes);
+             jobs.retain(|job| !hot.contains(layer, job.id));
+-            hot.record(layer, stats.after_first, cache.lru.iter().map(|e| e.id),
+-                       jobs.iter().map(|j| (j.id, j.slots.len())));
+             rows
+         } else {
+             vec![]
+@@ -408,15 +406,7 @@ impl Layer<'_> {
+                     free -= 1;
+                     readers.spare.pop()
+                 } else {
+-                    #[cfg(target_feature = "avx512vnni")]
+-                    let victim = self.dx.as_deref_mut().and_then(|dx| dx.hot.as_mut())
+-                        .and_then(|hot| hot.victim(layer, phase, cache.lru.iter().map(|e| e.id)));
+-                    #[cfg(not(target_feature = "avx512vnni"))]
+-                    let victim: Option<usize> = None;
+-                    match victim {
+-                        Some(k) => cache.lru.remove(k),
+-                        None => cache.lru.pop_back(),
+-                    }
++                    cache.lru.pop_back()
+                 };
+                 if fuse {
+                     let rows: Vec<_> = j.slots.iter().map(|&(row, _)| x[row].clone()).collect();
+diff --git a/aios-inference-lab/src/host/qwen4/mod.rs b/aios-inference-lab/src/host/qwen4/mod.rs
+index 82f0530..46d02c1 100644
+--- a/aios-inference-lab/src/host/qwen4/mod.rs
++++ b/aios-inference-lab/src/host/qwen4/mod.rs
+@@ -261,16 +261,6 @@ pub fn run(args: Vec<String>) {
+                     "GPU draft requires full Q8 and DX12 head"
+                 );
+             }
+-            if std::env::var_os("AIOS_LAB_STAGE_CACHE").is_some()
+-                || std::env::var_os("AIOS_LAB_STAGE_TRACE").is_some()
+-            {
+-                assert!(std::env::var_os("AIOS_LAB_HOT_PROFILE").is_some()
+-                        && std::env::var("AIOS_LAB_HOT_K").as_deref() == Ok("42")
+-                        && cap == 96 && decoder.allocation.is_none()
+-                        && std::env::var("AIOS_LAB_LAYER_SLOTS").as_deref() != Ok("1")
+-                        && std::env::var("AIOS_LAB_Q8_LOOKAHEAD").unwrap_or_default().parse::<usize>().unwrap_or(0) == 0,
+-                        "stage cache requires fixed K42, 96 slots and no lookahead");
+-            }
+             if std::env::var("AIOS_LAB_LAYER_SLOTS").as_deref() == Ok("1") {
+                 assert!(
+                     std::env::var_os("AIOS_LAB_HOT_PROFILE").is_some()
+diff --git a/tools/Build-Qwen4Dx.cmd b/tools/Build-Qwen4Dx.cmd
+index a807773..b48d82b 100644
+--- a/tools/Build-Qwen4Dx.cmd
++++ b/tools/Build-Qwen4Dx.cmd
+@@ -15,8 +15,6 @@ if /i "%~1"=="draft" set "OUT=output\35-lab-draft"
+ if /i "%~1"=="moe" set "OUT=output\35-lab-moe"
+ if /i "%~1"=="hits" set "OUT=output\35-lab-hits"
+ if /i "%~1"=="slots" set "OUT=output\35-lab-slots"
+-if /i "%~1"=="stage" set "OUT=output\35-lab-stage"
+-if /i "%~1"=="stage2" set "OUT=output\35-lab-stage2"
+ if not exist "%OUT%\release" mkdir "%OUT%\release" || goto :fail
+ if defined VSCMD_VER goto :compile
+   for /f "usebackq tokens=*" %%V in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%V"

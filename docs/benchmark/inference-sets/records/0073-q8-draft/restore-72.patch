@@ -1,0 +1,297 @@
+diff --git a/aios-inference-lab/src/host/qwen4/dx12/backend.cpp b/aios-inference-lab/src/host/qwen4/dx12/backend.cpp
+index d92be9b..535ae66 100644
+--- a/aios-inference-lab/src/host/qwen4/dx12/backend.cpp
++++ b/aios-inference-lab/src/host/qwen4/dx12/backend.cpp
+@@ -10,7 +10,6 @@
+ #include <vector>
+ #include "stripe.h"
+ #include "head8.h"
+-#include "draft8.h"
+ using Microsoft::WRL::ComPtr;
+ using Buffer = ComPtr<ID3D12Resource>;
+ static void check(HRESULT hr) {
+@@ -26,7 +25,7 @@ struct Backend {
+     ComPtr<ID3D12CommandAllocator> alloc;
+     ComPtr<ID3D12GraphicsCommandList> cmd;
+     ComPtr<ID3D12RootSignature> root;
+-    ComPtr<ID3D12PipelineState> shader,head8,draft8;
++    ComPtr<ID3D12PipelineState> shader,head8;
+     ComPtr<ID3D12Fence> fence;
+     HANDLE event = nullptr;
+     uint64_t seq=0;
+@@ -177,16 +176,14 @@ API int dx_run_v3(Backend* b,int key,const unsigned char* const* slices,unsigned
+                const uint32_t* x,unsigned batch,unsigned rows,unsigned blocks,
+                unsigned reduce,void* result){
+     const bool q8=(reduce & 2)!=0;
+-    const bool draft=q8 && rows==40960;
+     reduce &= 1;
+     if(q8){
+         bool vocab=rows==248320 && blocks==64 && batch<=16;
+         bool expert=!reduce && batch<=128 &&
+                     ((rows==1024 && blocks==64) || (rows==2048 && blocks==16));
+-        if(key<0 || (!vocab && !expert && !(draft && !reduce && blocks==64 && batch==1)))return -1;
++        if(key<0 || (!vocab && !expert))return -1;
+     }
+-    // The draft reads two ranges of the full resident Q8 head, always slot zero.
+-    const size_t mat=size_t(draft?248320:rows)*blocks*(q8?36:18);
++    const size_t mat=size_t(rows)*blocks*(q8?36:18);
+     const size_t stride=blocks*(q8?17:10)+1;
+     const size_t n=size_t(batch)*stride*4;
+     const size_t bytes=size_t(batch)*rows*(reduce?8:4)/(reduce?128:1);
+@@ -206,20 +203,13 @@ API int dx_run_v3(Backend* b,int key,const unsigned char* const* slices,unsigned
+         } else {
+             w=b->weights.at(key).Get();
+             const auto width=w->GetDesc().Width;
+-            if(draft && width!=mat)return -1;
+             if(!mat || width%mat || width/mat>256) return -1;
+             for(unsigned i=0;i<batch;++i) if(x[i*stride]>=width/mat) return -1;
+         }
+-        if(draft && !b->draft8){
+-            D3D12_COMPUTE_PIPELINE_STATE_DESC ps={};
+-            ps.pRootSignature=b->root.Get();
+-            ps.CS={kDraft8,sizeof(kDraft8)};
+-            check(b->dev->CreateComputePipelineState(&ps,IID_PPV_ARGS(&b->draft8)));
+-        }
+         Backend::write(b->input,x,n);
+         b->begin();
+         auto c=b->cmd.Get();
+-        if(q8)c->SetPipelineState(draft?b->draft8.Get():b->head8.Get());
++        if(q8)c->SetPipelineState(b->head8.Get());
+         c->SetComputeRootSignature(b->root.Get());
+         c->SetComputeRootShaderResourceView(0,w->GetGPUVirtualAddress());
+         c->SetComputeRootShaderResourceView(1,b->input->GetGPUVirtualAddress());
+@@ -230,7 +220,7 @@ API int dx_run_v3(Backend* b,int key,const unsigned char* const* slices,unsigned
+         b->barrier(b->output,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
+         c->CopyBufferRegion(b->readback.Get(),0,b->output.Get(),0,bytes);
+         b->barrier(b->output,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+-        b->wait(q8 && !draft && rows!=248320);
++        b->wait(q8 && rows!=248320);
+         void* data=nullptr;
+         D3D12_RANGE read={0,bytes};
+         check(b->readback->Map(0,&read,&data));
+diff --git a/aios-inference-lab/src/host/qwen4/dx12/mod.rs b/aios-inference-lab/src/host/qwen4/dx12/mod.rs
+index 210fda0..a2956e3 100644
+--- a/aios-inference-lab/src/host/qwen4/dx12/mod.rs
++++ b/aios-inference-lab/src/host/qwen4/dx12/mod.rs
+@@ -46,8 +46,6 @@ pub(super) struct Engine {
+     verify: bool,
+     calls: usize,
+     heads: usize,
+-    pub(super) gpu_draft: bool,
+-    draft_calls: usize,
+     vectors: usize,
+     bytes: u64,
+     checked: usize,
+@@ -61,8 +59,6 @@ impl Engine {
+         );
+         let start = Instant::now();
+         let (mut engine, cache) = Self::open(mode);
+-        engine.gpu_draft = std::env::var("AIOS_LAB_Q8_DRAFT").as_deref() == Ok("1");
+-        assert!(!engine.gpu_draft || (engine.full_q8 && mode == "head"));
+         let ctx = engine.ctx;
+         let mut total = 0;
+         for (k, bytes) in &w.matrices {
+@@ -163,8 +159,6 @@ impl Engine {
+             verify: std::env::var("AIOS_DX_VERIFY").as_deref() == Ok("1"),
+             calls: 0,
+             heads: 0,
+-            gpu_draft: false,
+-            draft_calls: 0,
+             vectors: 0,
+             bytes: 0,
+             checked: 0,
+@@ -188,8 +182,7 @@ impl Engine {
+             if self.worker {
+                 assert!(!reduce && matches!((rows, blocks), (1024, 64) | (2048, 16)));
+             } else {
+-                let draft = self.gpu_draft && rows == 40960 && !reduce && n == 1;
+-                assert!((rows == 248320 || draft) && blocks == 64 && n <= 16);
++                assert!(rows == 248320 && blocks == 64 && n <= 16);
+             }
+             17 * blocks + 1
+         } else {
+@@ -305,20 +298,6 @@ impl Engine {
+         }
+         ids
+     }
+-    pub(super) fn draft_scores(
+-        &mut self,
+-        x: &[f32],
+-        reference: impl FnOnce() -> Vec<f32>,
+-    ) -> Vec<f32> {
+-        assert!(self.gpu_draft);
+-        let key = self.keys["lm_head.weight"];
+-        let scores = self.dispatch(key, &[], &draft_record(x), 1, 40960, 64, false);
+-        if self.verify {
+-            self.check(&scores, &reference(), "draft");
+-        }
+-        self.draft_calls += 1;
+-        scores.into_iter().map(f32::from_bits).collect()
+-    }
+     pub(super) fn handles(&self, layer: usize) -> bool {
+         self.stream || (40 - self.layers.len()..40).contains(&layer)
+     }
+@@ -407,13 +386,6 @@ impl Engine {
+ impl Drop for Engine {
+     fn drop(&mut self) {
+         if !self.worker {
+-            if self.gpu_draft {
+-                eprintln!(
+-                    "dx12_drafts={} draft_rows=40960 draft_checked={}",
+-                    self.draft_calls,
+-                    if self.verify { self.draft_calls * 40960 } else { 0 }
+-                );
+-            }
+             eprintln!(
+                 "dx12_calls={} heads={} experts={} streamed={} checked={}",
+                 self.calls, self.heads, self.vectors, self.bytes, self.checked
+@@ -426,20 +398,6 @@ impl Drop for Engine {
+     }
+ }
+ 
+-// Match PackedHead::project. The DX12 Q8 record reserves 64 scales but
+-// the draft needs only the first, applied after the last block.
+-fn draft_record(x: &[f32]) -> Vec<u32> {
+-    assert_eq!(x.len(), 2048);
+-    let step = x.iter().fold(1e-16f32, |a, v| a.max(v.abs())) / 8191.;
+-    let quant = |v: f32| (v / step).round() as i16 as u16 as u32;
+-    let mut record = vec![0; 1 + 64 * 17];
+-    for (j, pair) in x.chunks_exact(2).enumerate() {
+-        record[j + 1] = quant(pair[0]) | (quant(pair[1]) << 16);
+-    }
+-    record[1025] = step.to_bits();
+-    record
+-}
+-
+ // Adjacent shader lanes read adjacent words. Preserve the exact half scale
+ // and all signed bytes; two padding bytes keep all loads word-aligned.
+ fn transpose_q8(src: &[u8], blocks: usize) -> Vec<u8> {
+@@ -465,22 +423,6 @@ fn transpose_q8(src: &[u8], blocks: usize) -> Vec<u8> {
+ mod tests {
+     use super::transpose_q8;
+ 
+-    #[test]
+-    fn draft_record_signed_pairs_rounding_and_scale() {
+-        let mut x = vec![0.; 2048];
+-        let zero = super::draft_record(&x);
+-        assert_eq!(zero.len(), 1089);
+-        assert!(zero[..1025].iter().all(|&v| v == 0));
+-        assert!(f32::from_bits(zero[1025]) > 0.);
+-        x[..4].copy_from_slice(&[-8191., 8191., 0.5, -0.5]);
+-        x[2047] = -7.;
+-        let record = super::draft_record(&x);
+-        assert_eq!(record[1], 0x1fff_e001);
+-        assert_eq!(record[2], 0xffff_0001);
+-        assert_eq!(record[1024], 0xfff9_0000);
+-        assert_eq!(record[1025], 1f32.to_bits());
+-    }
+-
+     #[test]
+     fn all_q8_scales_and_signed_bytes_survive_transpose() {
+         let blocks = 64;
+diff --git a/aios-inference-lab/src/host/qwen4/dx12/stripe.hlsl b/aios-inference-lab/src/host/qwen4/dx12/stripe.hlsl
+index 318c6a0..af4b60f 100644
+--- a/aios-inference-lab/src/host/qwen4/dx12/stripe.hlsl
++++ b/aios-inference-lab/src/host/qwen4/dx12/stripe.hlsl
+@@ -10,28 +10,7 @@ groupshared uint indexOf[128];
+ void main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
+     uint r = id.x, pos = id.y;
+     if (r >= rows) return; // reduction is only used on full groups
+-#if defined(Q8_DRAFT)
+-    // PackedHead uses one activation step and an integer sum per Q8 block.
+-    // Read the same transposed weights as the verifier, without copying them.
+-    uint source = r < 16384 ? r : r - 16384 + 95000;
+-    uint w = (source / 32) * blocks * 1152 + (source % 32) * 4;
+-    precise float total = 0.0f;
+-    for (uint b=0; b<blocks; ++b) {
+-        uint t = w + b*1152;
+-        int acc = 0;
+-        [unroll] for (uint k=0; k<8; ++k) {
+-            uint word = W.Load(t + (k+1)*128);
+-            [unroll] for (uint z=0; z<2; ++z) {
+-                uint pair = X.Load(4 + b*64 + (2*k+z)*4);
+-                uint wg = word >> (z*16);
+-                acc += (int(wg << 24) >> 24) * (int(pair << 16) >> 16);
+-                acc += (int(wg << 16) >> 24) * (int(pair) >> 16);
+-            }
+-        }
+-        total = mad(float(acc), f16tof32(W.Load(t) & 65535), total);
+-    }
+-    total *= asfloat(X.Load(4 + blocks*64));
+-#elif defined(Q8_HEAD)
++#ifdef Q8_HEAD
+     uint base = pos * (blocks * 17 + 1) * 4 + 4;
+     uint slot8 = X.Load(base - 4);
+     uint w = ((slot8 * rows + r) / 32) * blocks * 1152 + (r % 32) * 4;
+diff --git a/aios-inference-lab/src/host/qwen4/mod.rs b/aios-inference-lab/src/host/qwen4/mod.rs
+index d4a4548..5d15d1d 100644
+--- a/aios-inference-lab/src/host/qwen4/mod.rs
++++ b/aios-inference-lab/src/host/qwen4/mod.rs
+@@ -255,12 +255,6 @@ pub fn run(args: Vec<String>) {
+                 "AIOS_LAB_Q8_DX12"
+             };
+             let dx_mode = std::env::var(key).unwrap_or_else(|_| "off".into());
+-            if std::env::var("AIOS_LAB_Q8_DRAFT").as_deref() == Ok("1") {
+-                assert!(
+-                    joint_waves && !force_q4 && residual.is_none() && dx_mode == "head",
+-                    "GPU draft requires full Q8 and DX12 head"
+-                );
+-            }
+             if std::env::var_os("AIOS_LAB_HOT_PROFILE").is_some() {
+                 assert!(joint_waves && !force_q4 && residual.is_none() && dx_mode == "head");
+             }
+@@ -312,11 +306,6 @@ pub fn run(args: Vec<String>) {
+                             &[0..16384, 95000..119576],
+                         )
+                     };
+-                    #[cfg(target_feature = "avx512vnni")]
+-                    if decoder.dx.as_ref().is_some_and(|dx| dx.gpu_draft) {
+-                        let head = decoder.draft_head.as_ref().expect("GPU draft requires PackedHead");
+-                        assert!((0..head.rows()).map(|i| head.id(i)).eq((0..16384).chain(95000..119576)));
+-                    }
+                 }
+                 waves::run(
+                     &mut decoder,
+diff --git a/aios-inference-lab/src/host/qwen4/model.rs b/aios-inference-lab/src/host/qwen4/model.rs
+index 9a4cd9c..a701861 100644
+--- a/aios-inference-lab/src/host/qwen4/model.rs
++++ b/aios-inference-lab/src/host/qwen4/model.rs
+@@ -1515,17 +1515,7 @@ impl Decoder {
+             }
+         };
+         if shortlist && let Some(packed) = &self.draft_head {
+-            let mut project = || packed.project(layer.pool, &h[0]);
+-            #[cfg(target_feature = "avx512vnni")]
+-            let scores = if let Some(dx) = self.dx.as_mut().filter(|dx| dx.gpu_draft) {
+-                assert_eq!(packed.rows(), 40960);
+-                dx.draft_scores(&h[0], project)
+-            } else {
+-                project()
+-            };
+-            #[cfg(not(target_feature = "avx512vnni"))]
+-            let scores = project();
+-            for (row, s) in scores.into_iter().enumerate() {
++            for (row, s) in packed.project(layer.pool, &h[0]).into_iter().enumerate() {
+                 accept(packed.id(row), s);
+             }
+         } else if shortlist && q8::q4_stripe16_enabled() {
+diff --git a/tools/Build-Qwen4Dx.cmd b/tools/Build-Qwen4Dx.cmd
+index 2facd6d..40080d7 100644
+--- a/tools/Build-Qwen4Dx.cmd
++++ b/tools/Build-Qwen4Dx.cmd
+@@ -11,7 +11,6 @@ if /i "%~1"=="room" set "OUT=output\35-lab-room"
+ if /i "%~1"=="cold" set "OUT=output\35-lab-cold"
+ if /i "%~1"=="fence" set "OUT=output\35-lab-fence"
+ if /i "%~1"=="phase" set "OUT=output\35-lab-phase"
+-if /i "%~1"=="draft" set "OUT=output\35-lab-draft"
+ if not exist "%OUT%\release" mkdir "%OUT%\release" || goto :fail
+ if defined VSCMD_VER goto :compile
+   for /f "usebackq tokens=*" %%V in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%V"
+@@ -21,7 +20,6 @@ if defined VSCMD_VER goto :compile
+ if /i not "%VSCMD_ARG_TGT_ARCH%"=="x64" goto :fail
+ dxc.exe -T cs_6_4 -E main -O3 -Fh "%OUT%\stripe.h" -Vn kShader "%SRC%\stripe.hlsl" || goto :fail
+ dxc.exe -D Q8_HEAD=1 -T cs_6_4 -E main -O3 -Fh "%OUT%\head8.h" -Vn kHead8 "%SRC%\stripe.hlsl" || goto :fail
+-dxc.exe -D Q8_DRAFT=1 -T cs_6_4 -E main -O3 -Fh "%OUT%\draft8.h" -Vn kDraft8 "%SRC%\stripe.hlsl" || goto :fail
+ cl.exe /nologo /O2 /EHsc /std:c++17 /LD /MD /I"%OUT%" /Fo"%OUT%\backend.obj" "%SRC%\backend.cpp" /link d3d12.lib dxgi.lib /OUT:"%OUT%\release\aios_dx12.dll" /IMPLIB:"%OUT%\aios_dx12.lib" || goto :fail
+ set "RUSTFLAGS=-C target-cpu=native"
+ cargo build --manifest-path aios-inference-lab/Cargo.toml --offline --locked --release --target-dir "%OUT%" || goto :fail
