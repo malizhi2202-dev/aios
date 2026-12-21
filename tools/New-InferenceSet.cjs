@@ -253,6 +253,39 @@ function question(scene, style) {
       if (Buffer.byteLength(prompt)<=128 && !seen.has(normalize(prompt))) valid.push(prompt);
     }
   }
+  if (!valid.length && name === '文化' && style === 'medium') {
+    for (const prompt of [
+      '给外国朋友解释春节为什么要贴春联，举一副常见的例子。',
+      '博物馆展签上的青花和釉里红有什么区别？',
+      '给小学生介绍皮影戏，说明演出需要哪些道具。',
+      '怎样向第一次看京剧的人解释脸谱的作用？',
+      '用三个例子介绍端午节各地不同的习俗。',
+    ]) {
+      if (Buffer.byteLength(prompt)<=128 && !seen.has(normalize(prompt))) valid.push(prompt);
+    }
+  }
+  if (!valid.length && name === '摄影' && style === 'medium') {
+    for (const prompt of [
+      '拍夜景时远处路灯变成星芒，怎样让光点更圆？',
+      '在玻璃展柜前拍照总能看到自己的倒影，如何避开？',
+      '傍晚拍跑步的人，怎么让背景模糊又保留人物轮廓？',
+      '我想拍一组老街的照片，怎样安排远景和细节？',
+      '室内拍白纸总是发灰，如何调整曝光？',
+    ]) {
+      if (Buffer.byteLength(prompt)<=128 && !seen.has(normalize(prompt))) valid.push(prompt);
+    }
+  }
+  if (!valid.length && name === '社区' && style === 'medium') {
+    for (const prompt of [
+      '小区共享工具箱经常缺零件，如何登记借还？',
+      '社区想开办周末修伞摊，怎样安排志愿者和物料？',
+      '楼道里有人堆放快递纸箱，请写一条友善的提醒。',
+      '邻里交换闲置物品，如何避免同一件物品重复预约？',
+      '楼下公共花园需要轮流浇水，怎样设计值班表？',
+    ]) {
+      if (Buffer.byteLength(prompt)<=128 && !seen.has(normalize(prompt))) valid.push(prompt);
+    }
+  }
   if (!valid.length) throw Error('expand '+name+'/'+style+' bank');
   const q = pick(valid);
   seen.add(normalize(q));

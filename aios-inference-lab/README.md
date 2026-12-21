@@ -188,3 +188,7 @@ node tools/qwen4-cpu.cjs --set=docs/benchmark/inference-sets/records/0068-q8-col
 ```
 
 [12 线程复测](../docs/benchmark/inference-sets/records/0068-q8-cold/t12-summary.json)的固定线程对照为关闭 23.95、开启 25.51 token/s，开启时连同线程扫描的四轮合并为 25.27 token/s。均为 8 路合计、首字后的生成速度。切回单路短题时恢复 10 线程、1 路并关闭冷专家回调。
+
+## 35B 联合推理的 KV 精度
+
+默认 FP32。在 PowerShell 设置 `$env:AIOS_LAB_KV="fp16"` 后调用上面的 35B 命令，可切换主模型和 MTP 的 KV 存储。设为 `fp32` 恢复。全 Q8 权重不变。新题有 4/32 道输出不同，详见 [0085](../docs/benchmark/inference-sets/records/0085-q8-kv/README.md)。

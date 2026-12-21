@@ -98,7 +98,7 @@ function ask35(text, limit) {
         AIOS_Q4_PRELOAD:'off',AIOS_CPU_RESIDUAL_DIR:'off',AIOS_CPU_Q8_MMAP:'0',
         AIOS_Q4_GPU_HEAD:'0',AIOS_Q4_DX12:'off',AIOS_LAB_Q8_DX12:'head',
         AIOS_LAB_HOT_PROFILE:'docs/benchmark/inference-sets/records/0066-q8-hot/routes.tsv',
-        AIOS_LAB_HOT_K:'42',
+        AIOS_LAB_HOT_K:'42', AIOS_LAB_KV:process.env.AIOS_LAB_KV ?? 'fp32',
       }
     });
     if (r.error) throw r.error;
