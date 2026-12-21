@@ -380,6 +380,11 @@ pub(super) struct MoeParts {
     pub cold_ms: f64,
     pub single_ms: f64,
     pub read_ms: f64,
+    pub read_groups: usize,
+    pub fully_hidden: usize,
+    pub delayed_gpu: usize,
+    pub span_ns: u64,
+    pub tail_ns: u64,
 }
 // Owned by one joint wave. The draft and common prefix deliberately do not
 // share this clock. Each lap charges one non-overlapping interval in ns.
@@ -445,6 +450,7 @@ pub struct Stats {
     pub(super) ple_parts: Option<Box<[PleParts; 2]>>,
     pub(super) core: Option<Box<[CoreParts; 2]>>,
     pub(super) skip_prompt_undo: bool,
+    pub(super) cold_first: bool,
     pub(super) pair_hits: bool,
     pub(super) verify_hits: bool,
     pub(super) moe_parts: Option<[MoeParts; 2]>,

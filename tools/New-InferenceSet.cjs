@@ -241,6 +241,18 @@ function question(scene, style) {
       if (Buffer.byteLength(prompt)<=128 && !seen.has(normalize(prompt))) valid.push(prompt);
     }
   }
+  if (!valid.length && name === '运动' && style === 'medium') {
+    for (const prompt of [
+      '五人制足球赛积分相同，如何按净胜球和进球数排出名次？',
+      '校运会跳远比赛有三次试跳，帮忙设计一张裁判记录表。',
+      '第一次看棒球比赛，怎么看懂记分牌上的局数和出局数？',
+      '给新加入的队员解释排球场上六个位置怎样轮转。',
+      '公园定向比赛担心选手跟跑，怎样设计分批出发的规则？',
+      '用一个比分例子说清楚网球抢七局什么时候交换场地。',
+    ]) {
+      if (Buffer.byteLength(prompt)<=128 && !seen.has(normalize(prompt))) valid.push(prompt);
+    }
+  }
   if (!valid.length) throw Error('expand '+name+'/'+style+' bank');
   const q = pick(valid);
   seen.add(normalize(q));

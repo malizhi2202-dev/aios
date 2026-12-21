@@ -11,6 +11,28 @@ struct Job {
     queued: bool,
 }
 
+// Count wall time only once for concurrent gate/down and expert reads.
+// The tail stops at reader completion, before channel wakeup on the caller.
+fn record_window(p: &mut MoeParts, issued: Instant, drain: Instant, last: Instant) {
+    p.read_groups += 1;
+    p.fully_hidden += usize::from(last <= drain);
+    p.span_ns += last.saturating_duration_since(issued).as_nanos() as u64;
+    p.tail_ns += last.saturating_duration_since(drain).as_nanos() as u64;
+}
+
+#[test]
+fn reader_window_counts_only_the_exposed_tail() {
+    use std::time::Duration;
+    let t = Instant::now();
+    let at = |n| t + Duration::from_nanos(n);
+    let mut p = MoeParts::default();
+    record_window(&mut p, t, at(60), at(80));
+    record_window(&mut p, t, at(60), at(40));
+    record_window(&mut p, t, at(60), at(60));
+    assert_eq!((p.read_groups, p.fully_hidden), (3, 2));
+    assert_eq!((p.span_ns, p.tail_ns), (180, 20));
+}
+
 fn group(routes: &[Vec<usize>]) -> Vec<Job> {
     let mut index = [usize::MAX; 256];
     let mut jobs = Vec::new();
@@ -254,8 +276,13 @@ impl Layer<'_> {
         stats.shared += 8 * N - jobs.len();
         stats.dense_reused += N - 1;
         #[cfg(target_feature = "avx512vnni")]
-        let hot_rows = if let Some(hot) = self.dx.as_deref_mut().and_then(|dx| dx.hot.as_mut()) {
-            let rows = hot.start(layer, x, &routes);
+        let mut pending_hot = stats.cold_first && stats.after_first
+            && policy.is_none() && files[0].mmap.is_none()
+            && !readers.cold.active(true) && q8::weight_format() == q8::WeightFormat::Q8
+            && self.dx.as_deref().is_some_and(|dx| dx.hot.is_some());
+        #[cfg(target_feature = "avx512vnni")]
+        let mut hot_rows = if let Some(hot) = self.dx.as_deref_mut().and_then(|dx| dx.hot.as_mut()) {
+            let rows = if pending_hot { vec![] } else { hot.start(layer, x, &routes) };
             jobs.retain(|job| !hot.contains(layer, job.id));
             hot.record(layer, stats.after_first, cache.lru.iter().map(|e| e.id),
                        jobs.iter().map(|j| (j.id, j.slots.len())));
@@ -401,8 +428,14 @@ impl Layer<'_> {
         };
         let mut previous_cold = false;
         let mut previous: &[Job] = hits;
+        #[cfg(target_feature = "avx512vnni")]
+        if pending_hot && misses.is_empty() {
+            hot_rows = self.dx.as_deref_mut().unwrap().hot.as_mut().unwrap().start(layer, x, &routes);
+            pending_hot = false;
+        }
         for chunk in misses.chunks_mut(12) {
             let mut tasks = Vec::new();
+            let issued = stats.moe_parts.as_ref().filter(|_| !fuse).map(|_| Instant::now());
             for (k, j) in chunk.iter().enumerate() {
                 let old = if free > 0 {
                     free -= 1;
@@ -428,6 +461,15 @@ impl Layer<'_> {
                     readers.start(k, &files[k], j.id, old);
                 }
             }
+            // At most one GPU batch per layer, including when misses span several chunks.
+            #[cfg(target_feature = "avx512vnni")]
+            if pending_hot {
+                hot_rows = self.dx.as_deref_mut().unwrap().hot.as_mut().unwrap().start(layer, x, &routes);
+                pending_hot = false;
+                if !hot_rows.is_empty() && let Some(p) = &mut stats.moe_parts {
+                    p[phase].delayed_gpu += 1;
+                }
+            }
             output.get_or_insert_with(|| dense(stats, self));
             inputs.cpu_batch(self.pool, previous, stats, previous_cold, hot_q8);
             let wait = Instant::now();
@@ -451,9 +493,11 @@ impl Layer<'_> {
                 previous = &[];
                 continue;
             }
+            let mut last = issued;
             for (k, j) in chunk.iter_mut().enumerate() {
-                let (mut e, read_ms) = readers.finish(k, j.id);
+                let (mut e, read_ms, end) = readers.finish_timed(k, j.id);
                 if let Some(parts) = &mut stats.moe_parts {
+                    last = last.map(|prior| prior.max(end));
                     // Slower of gate/down per expert. Reads overlap each other and CPU work.
                     parts[phase].read_ms += read_ms;
                 }
@@ -461,6 +505,9 @@ impl Layer<'_> {
                 j.expert = Some(e);
             }
             stats.wait_ms += wait.elapsed().as_secs_f64() * 1000.;
+            if let (Some(t), Some(end), Some(p)) = (issued, last, &mut stats.moe_parts) {
+                record_window(&mut p[phase], t, wait, end);
+            }
             previous = chunk;
             previous_cold = true;
         }

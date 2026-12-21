@@ -80,6 +80,9 @@ pub(super) fn execute(
         ..Default::default()
     };
     let mut draft = Stats::default();
+    let order = std::env::var("AIOS_LAB_COLD_FIRST").unwrap_or_else(|_| "0".into());
+    assert!(matches!(order.as_str(), "0" | "1"), "AIOS_LAB_COLD_FIRST must be 0 or 1");
+    s.cold_first = order == "1";
     if std::env::var("AIOS_LAB_CORE_STATS").as_deref() == Ok("1") {
         s.core = Some(Box::default());
     }
@@ -404,6 +407,10 @@ pub(super) fn execute(
     }
     if let Some(parts) = s.moe_parts {
         for (stage, p) in ["pre", "gen"].into_iter().zip(parts) {
+            println!(
+                "overlap={wave} stage={stage} groups={} hidden={} delayed={} span_ns={} tail_ns={}",
+                p.read_groups, p.fully_hidden, p.delayed_gpu, p.span_ns, p.tail_ns
+            );
             println!(
                 "hit_pair={wave} stage={stage} small={} vectors={} paired={} verified={} small_ms={:.6}",
                 p.small_hits, p.small_vectors, p.paired_vectors, p.verified_vectors, p.small_ms

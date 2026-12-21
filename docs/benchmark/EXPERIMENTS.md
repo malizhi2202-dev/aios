@@ -51,6 +51,8 @@ node tools/experiments.cjs --check
 | [CACHE-TRIM-0037](records/cache-trim-0037/README.md) | 35B 混合 | 0037 按现有策略精简未加载的文件 | 已采用 | 对照 0065 单路和 8 路各 32 题，1024 个输出 token 全部匹配，移除 7.64 GiB | 当前 policy 专用，变更需重建完整缓存 |
 | [CACHE-CLEANUP-RUST-R1-4B](records/cache-cleanup-rust-r1-4b/README.md) | 工作区清理 | Rust 调试缓存、R1 重复盘、4B GGUF 副本 | 已采用 | 释放空间实测 11.43 GiB。R1 独立文件已试还原，4B 启动脚本路径及文件摘要已核对 | 未启动推理或来宾，按需恢复旧 R1 盘 |
 | [CACHE-CLEANUP-0034-0036](records/cache-cleanup-0034-0036/README.md) | 35B 缓存 | 用户确认清理旧列布局与双精度中间权重 | 已采用 | 释放 41.529 GiB，保留校验清单及 0037 运行权重 | 复跑 0034 列布局、0036 或重新打包 0037 前需重建相应缓存 |
+| [0084-256](inference-sets/records/0084-q8-256/README.md) | 35B DX12 | 0084 同题 256 上限，调换起始顺序 BAAB | 不采用 | 32 题 BAAB 输出一致，短答 13.94→14.35，长答 15.37→15.06，合计 15.09→14.93 | 双向长答下降，保持默认关 |
+| [0084-ORDER](inference-sets/records/0084-q8-overlap/README.md) | 35B DX12 | 首字后先发起冷专家读取再提交热点 | 实验保留 | 四题回放一致，新题 32 题 ABBA 14.34→14.65，+2.18%，12 题变慢，逐 token 一致 | A2 读取偏慢，转同题 256 验证 |
 | [0083-NOPOLL](inference-sets/records/0083-gguf-dx/README.md) | 4B 和 0.6B | 不启动外部监控的复测 | 实验保留 | 单路 32 题 4B 17.83→19.44，0.6B 116.64→152.96，逐题无退步 | 各并发档前 8 题。2、4 路方向不稳，8 路分别 −4.78%、−8.69% |
 | [0083-4B](inference-sets/records/0083-gguf-dx/README.md) | 4B Q4_K_M | DX12 Q6_K 输出与 CPU 正反比较 | 实验保留 | 32 题各档与 8 题长答均一致。监控下单路 13.65→19.00，64 token 13.36→18.87 | 无监控短答 +9.04%，8 路前 8 题 −4.78%，手动启用 |
 | [0083-06](inference-sets/records/0083-gguf-dx/README.md) | 0.6B Q4_K_M | DX12 Q6_K 输出与 CPU 正反比较 | 实验保留 | 32 题各档与 8 题长答均一致。监控下单路 96.38→143.01，64 token 90.57→142.45 | 无监控短答 +31.14%，8 路前 8 题 −8.69%，手动启用 |

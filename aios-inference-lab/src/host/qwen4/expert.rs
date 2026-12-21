@@ -152,7 +152,7 @@ struct Job {
 }
 struct Lane {
     tx: SyncSender<Job>,
-    rx: Receiver<(Buffer, f64)>,
+    rx: Receiver<(Buffer, f64, Instant)>,
 }
 impl Lane {
     fn new() -> Self {
@@ -166,8 +166,9 @@ impl Lane {
                     after(job.buf);
                     continue;
                 }
+                let end = Instant::now();
                 if done
-                    .send((job.buf, start.elapsed().as_secs_f64() * 1000.))
+                    .send((job.buf, (end - start).as_secs_f64() * 1000., end))
                     .is_err()
                 {
                     break;
@@ -344,8 +345,12 @@ impl Readers {
         }
     }
     pub fn finish(&mut self, i: usize, id: usize) -> (Expert, f64) {
-        let (gate, t1) = self.lanes[i][0].rx.recv().unwrap();
-        let (down, t2) = self.lanes[i][1].rx.recv().unwrap();
+        let (expert, ms, _) = self.finish_timed(i, id);
+        (expert, ms)
+    }
+    pub(super) fn finish_timed(&mut self, i: usize, id: usize) -> (Expert, f64, Instant) {
+        let (gate, t1, gate_end) = self.lanes[i][0].rx.recv().unwrap();
+        let (down, t2, down_end) = self.lanes[i][1].rx.recv().unwrap();
         let e = Expert {
             residual: self.residual[i].take().map(residual::Resident::new),
             id,
@@ -358,7 +363,7 @@ impl Readers {
         {
             t.read(id, e.is_column(), (t2 * 1000.) as f32);
         }
-        (e, t1.max(t2))
+        (e, t1.max(t2), gate_end.max(down_end))
     }
 }
 
@@ -408,7 +413,7 @@ mod tests {
                 after: None,
             })
             .unwrap();
-        let (normal, _) = lane.rx.recv().unwrap();
+        let (normal, _, _) = lane.rx.recv().unwrap();
         assert_eq!(normal.slice(), &[23; PAGE]);
         drop(lane);
         std::fs::remove_file(path).unwrap();
