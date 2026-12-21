@@ -105,13 +105,14 @@ pub(super) fn execute(
         assert!(margin.is_finite() && margin >= 0.);
         margin
     });
+    s.reuse_rows = super::enabled("AIOS_LAB_REUSE_ROWS");
     let (depth_cap, auto_depth) = match std::env::var("AIOS_CPU_WAVE_DEPTH").as_deref() {
         Ok("auto") | Err(_) => (4usize, true),
-        Ok(s) => (s.parse::<usize>().expect("wave depth 1..4 or auto"), false),
+        Ok(s) => (s.parse::<usize>().expect("wave depth 1..8 or auto"), false),
     };
-    assert!((1..=4).contains(&depth_cap));
-    let mut proposed = [0usize; 4];
-    let mut kept = [0usize; 4];
+    assert!((1..=8).contains(&depth_cap));
+    let mut proposed = [0usize; 8];
+    let mut kept = [0usize; 8];
     // 0045 used one prompt position per lane. Keep this switch local to Qwen4 joint waves.
     let legacy = match std::env::var("AIOS_QWEN4_PREFILL").as_deref() {
         Ok("0045") => true,
@@ -255,8 +256,8 @@ pub(super) fn execute(
                 let v = &mut *active[i];
                 let (id, margin, h) = tails[i].take().unwrap();
                 if v.ids.len() + 1 >= v.prompt + v.limit
-                    || margin < 2.5 + 0.5 * (step - 1) as f32
-                    || v.budget.stop(step, margin).is_some()
+                    || margin < 2.5 + 0.5 * (step - 1).min(2) as f32
+                    || (step < 4 && v.budget.stop(step, margin).is_some())
                 {
                     continue;
                 }
@@ -265,7 +266,7 @@ pub(super) fn execute(
                     .unwrap();
                 scored += 1;
                 // A rejected suffix consumes target work without yielding tokens.
-                let gate = if n >= 4 { 3.0 } else { 2.0 } + 0.5 * (step - 1) as f32;
+                let gate = if n >= 4 { 3.0 } else { 2.0 } + 0.5 * (step - 1).min(2) as f32;
                 if confidence >= gate && !matches!(next, 248044 | 248046) {
                     v.ids.push(next);
                     tails[i] = Some((next, confidence, hidden));
@@ -325,7 +326,8 @@ pub(super) fn execute(
                 s.draft_ms += replay.elapsed().as_secs_f64() * 1000.;
             }
             if step_depth > 1 {
-                v.budget.observe(count, matched, cost);
+                // The existing adaptive budget only tracks the first four proposals.
+                v.budget.observe(count.min(4), matched.min(4), cost);
             }
             v.ids.truncate(first + matched);
             v.hidden = std::mem::take(&mut h[row(matched)]);
@@ -381,6 +383,8 @@ pub(super) fn execute(
         s.guesses,
         s.correct
     );
+    println!("reuse_wave={wave} cpu_saved={} gpu_saved={} extra5_8={:?} kept5_8={:?}",
+             s.reused_cpu, s.reused_gpu, &proposed[4..], &kept[4..]);
     if std::env::var("AIOS_LAB_PHASE_STATS").as_deref() == Ok("1") {
         let (m, f, w, g, e, h, a) = at_first;
         println!(

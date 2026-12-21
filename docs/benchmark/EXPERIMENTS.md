@@ -51,6 +51,12 @@ node tools/experiments.cjs --check
 | [CACHE-TRIM-0037](records/cache-trim-0037/README.md) | 35B 混合 | 0037 按现有策略精简未加载的文件 | 已采用 | 对照 0065 单路和 8 路各 32 题，1024 个输出 token 全部匹配，移除 7.64 GiB | 当前 policy 专用，变更需重建完整缓存 |
 | [CACHE-CLEANUP-RUST-R1-4B](records/cache-cleanup-rust-r1-4b/README.md) | 工作区清理 | Rust 调试缓存、R1 重复盘、4B GGUF 副本 | 已采用 | 释放空间实测 11.43 GiB。R1 独立文件已试还原，4B 启动脚本路径及文件摘要已核对 | 未启动推理或来宾，按需恢复旧 R1 盘 |
 | [CACHE-CLEANUP-0034-0036](records/cache-cleanup-0034-0036/README.md) | 35B 缓存 | 用户确认清理旧列布局与双精度中间权重 | 已采用 | 释放 41.529 GiB，保留校验清单及 0037 运行权重 | 复跑 0034 列布局、0036 或重新打包 0037 前需重建相应缓存 |
+| [0086-LANES](inference-sets/records/0086-q8-share/README.md) | 35B DX12 | 全 Q8 联合验证 LANES | 实验保留 | 固定题 1、4、8 路分别 8/8 与双路一致 | 只验功能，无单路速度结论 |
+| [0086-DIRECT](inference-sets/records/0086-q8-share/README.md) | 35B DX12 | 全 Q8 联合验证 DIRECT | 实验保留 | 直接向量读取，固定题 8/8 一致，KV 段 0.631→0.432 ms/token | 仅原生 AVX512F 与 FP16 |
+| [0086-PAGE](inference-sets/records/0086-q8-share/README.md) | 35B DX12 | 全 Q8 联合验证 PAGE | 实验保留 | 公共头封存 22 页，固定题 8/8 一致 | 写入回滚隔离，未证实峰值内存下降 |
+| [0086-DEPTH](inference-sets/records/0086-q8-share/README.md) | 35B DX12 | 全 Q8 联合验证 DEPTH | 实验保留 | 最多 8 候选，固定题 5–8 位 34 次均采纳 | 组合新题每轮 5 次全拒绝 |
+| [0086-REUSE](inference-sets/records/0086-q8-share/README.md) | 35B DX12 | 全 Q8 联合验证 REUSE | 实验保留 | 相同输入少算 11818 个 CPU 和 9302 个 GPU 向量 | 组合新题无命中 |
+| [0086-ALL](inference-sets/records/0086-q8-share/README.md) | 35B DX12 | 全 Q8 联合验证 ALL | 实验保留 | 新题双路 32 题 ABBA 17.67→17.66，输出一致 | 正向 +4.62%，反向 −4.77%，不改默认 |
 | [0085-KV](inference-sets/records/0085-q8-kv/README.md) | 35B DX12 | 全 Q8 联合验证 KV FP32 与 FP16 | 实验保留 | 历史 4 题一致，32 新题 ABBA 14.51→14.70，4 题文本变化 | AIOS_LAB_KV=fp16 可选，默认 FP32 |
 | [0084-256](inference-sets/records/0084-q8-256/README.md) | 35B DX12 | 0084 同题 256 上限，调换起始顺序 BAAB | 不采用 | 32 题 BAAB 输出一致，短答 13.94→14.35，长答 15.37→15.06，合计 15.09→14.93 | 双向长答下降，保持默认关 |
 | [0084-ORDER](inference-sets/records/0084-q8-overlap/README.md) | 35B DX12 | 首字后先发起冷专家读取再提交热点 | 实验保留 | 四题回放一致，新题 32 题 ABBA 14.34→14.65，+2.18%，12 题变慢，逐 token 一致 | A2 读取偏慢，转同题 256 验证 |

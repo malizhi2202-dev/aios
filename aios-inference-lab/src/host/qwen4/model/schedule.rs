@@ -33,6 +33,21 @@ fn reader_window_counts_only_the_exposed_tail() {
     assert_eq!((p.span_ns, p.tail_ns), (180, 20));
 }
 
+// Only equal input bits and the same ordered expert IDs may alias.
+// Owners always refer to an earlier, non-aliased row of this exact layer.
+fn canonical<const N: usize>(x: &[V; N], routes: &[Vec<usize>; N]) -> [usize; N] {
+    std::array::from_fn(|i| {
+        (0..i).find(|&j| routes[i] == routes[j] && x[i].len() == x[j].len()
+            && x[i].iter().zip(&x[j]).all(|(a,b)| a.to_bits()==b.to_bits())).unwrap_or(i)
+    })
+}
+#[test]
+fn aliases_require_identical_bits_and_routes() {
+    let x = [vec![0.],vec![0.],vec![-0.],vec![0.],vec![0.]];
+    let routes = [vec![1,2],vec![1,2],vec![1,2],vec![2,1],vec![1,2]];
+    assert_eq!(canonical(&x,&routes),[0,0,2,3,0]);
+}
+
 fn group(routes: &[Vec<usize>]) -> Vec<Job> {
     let mut index = [usize::MAX; 256];
     let mut jobs = Vec::new();
@@ -271,6 +286,23 @@ impl Layer<'_> {
             v
         });
         super::super::observe_routes(layer, &routes);
+        let mut owners: [usize; N] = std::array::from_fn(|i| i);
+        #[cfg(target_feature = "avx512vnni")]
+        let routes = if stats.reuse_rows && N > 1 && policy.is_none() && files[0].mmap.is_none()
+            && q8::weight_format() == q8::WeightFormat::Q8
+            && let Some(hot) = self.dx.as_deref().and_then(|dx| dx.hot.as_ref())
+        {
+            owners = canonical(x, &routes);
+            let mut unique = routes;
+            for (i, ids) in unique.iter_mut().enumerate() {
+                if owners[i] == i { continue; }
+                let gpu = ids.iter().filter(|&&id| hot.contains(layer,id)).count();
+                stats.reused_gpu += gpu;
+                stats.reused_cpu += ids.len() - gpu;
+                ids.clear();
+            }
+            unique
+        } else { routes };
         let mut jobs = group(&routes);
         stats.jobs += jobs.len();
         stats.shared += 8 * N - jobs.len();
@@ -544,9 +576,10 @@ impl Layer<'_> {
             }
         }
         // Maintain router summation order independently of I/O or task completion.
-        for (i, values) in inputs.values.into_iter().enumerate() {
+        for (i, &owner) in owners.iter().enumerate() {
+            let values = &inputs.values[owner];
             for (w, v) in scores[i].iter().zip(values) {
-                for (a, b) in out[i].iter_mut().zip(v.into_inner().unwrap()) {
+                for (a, b) in out[i].iter_mut().zip(v.get().unwrap()) {
                     *a += b * w
                 }
             }

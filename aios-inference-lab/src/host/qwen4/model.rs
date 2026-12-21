@@ -8,6 +8,7 @@ use crate::host::{Precision, adaptive::Vector};
 use std::{collections::VecDeque, sync::OnceLock};
 type V = Vec<f32>;
 mod schedule;
+mod history;
 mod top;
 use top::top_id;
 fn dot(x: &[f32], y: &[f32]) -> f32 {
@@ -275,7 +276,7 @@ pub struct State {
     conv: VecDeque<V>,
     ple: VecDeque<V>,
     rec: V,
-    pub(super) kv: Vec<(Vector, Vector)>,
+    pub(super) kv: history::History,
     pub precision: Precision,
 }
 
@@ -451,6 +452,9 @@ pub struct Stats {
     pub(super) core: Option<Box<[CoreParts; 2]>>,
     pub(super) skip_prompt_undo: bool,
     pub(super) cold_first: bool,
+    pub(super) reuse_rows: bool,
+    pub(super) reused_cpu: usize,
+    pub(super) reused_gpu: usize,
     pub(super) pair_hits: bool,
     pub(super) verify_hits: bool,
     pub(super) moe_parts: Option<[MoeParts; 2]>,
@@ -931,6 +935,17 @@ impl Layer<'_> {
             .collect();
         st.kv
             .push((Vector::pack(k, st.precision), Vector::pack(v, st.precision)));
+        #[cfg(target_feature = "avx512f")]
+        if st.kv.direct {
+            let mut output = vec![0.; 4096];
+            for (i, h) in q.chunks_exact(512).enumerate() {
+                let qh = rotate(&h[..256], self.vector("self_attn.q_norm.weight"));
+                let y = &mut output[i * 256..i * 256 + 256];
+                history::attend(&st.kv, i / 8 * 256, &qh, y);
+                for j in 0..256 { y[j] *= sigmoid(h[256+j]); }
+            }
+            return output;
+        }
         let kv_rows: Vec<_> = st
             .kv
             .iter()
@@ -1352,7 +1367,7 @@ impl Decoder {
         let mut depth = [0; 8];
         for (offset, &owner) in extras.iter().enumerate() {
             depth[owner] += 1;
-            assert!(depth[owner] <= 4 && ids[n + offset].len() == ids[owner].len() + depth[owner]);
+            assert!(depth[owner] <= 8 && ids[n + offset].len() == ids[owner].len() + depth[owner]);
         }
         assert!(lanes.iter().all(|s| s.len() == 40));
         let owners = std::array::from_fn(|j| if j < n { j } else { extras[j - n] });
@@ -1794,7 +1809,7 @@ mod tests {
             .push((Vector::Float(vec![3.]), Vector::Float(vec![4.])));
         save.rollback(&mut full);
         assert_eq!(full.kv.len(), 1);
-        assert_eq!(&*full.kv[0].0.values(), &[1.]);
+        assert_eq!(&*full.kv.iter().next().unwrap().0.values(), &[1.]);
         let mut delta = State::default();
         for i in 1..=3 {
             save.conv = VecDeque::from([vec![i as f32]]);

@@ -6,6 +6,13 @@ use super::{
     model::{Decoder, State, Stats, WaveWeights},
 };
 mod joint;
+fn enabled(name: &str) -> bool {
+    match std::env::var(name).as_deref() {
+        Ok("1") => true,
+        Ok("0") | Err(std::env::VarError::NotPresent) => false,
+        _ => panic!("{name} must be 0 or 1"),
+    }
+}
 struct Lane {
     budget: crate::host::scheduler::DepthBudget,
     draft: State,
@@ -91,6 +98,13 @@ pub(super) fn run(
     };
     let mut seed = vec![State::new(precision); 40];
     let mut seed_draft = State::new(precision);
+    let direct = enabled("AIOS_LAB_KV_DIRECT");
+    let pages = enabled("AIOS_LAB_KV_PAGES");
+    assert!(!direct || (cfg!(target_feature="avx512f") && precision==Precision::Fp16),
+            "direct KV requires FP16 and native AVX512F");
+    for st in seed.iter_mut().chain(std::iter::once(&mut seed_draft)) {
+        st.kv.direct = direct;
+    }
     let mut seed_last_hidden = Vec::new();
     let mut ready = false;
     println!(
@@ -205,6 +219,13 @@ pub(super) fn run(
                     decoder.step(&mut seed, &header[..i], false, &mut stats);
                 }
             }
+            let mut count = 0;
+            if pages {
+                for st in seed.iter_mut().chain(std::iter::once(&mut seed_draft)) {
+                    count += st.kv.seal();
+                }
+            }
+            println!("kv_direct={direct} kv_pages={pages} sealed_pages={count}");
             ready = true;
         }
         let mut seed_draft_stats = Stats::default();

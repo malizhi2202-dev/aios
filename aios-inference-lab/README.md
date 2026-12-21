@@ -192,3 +192,37 @@ node tools/qwen4-cpu.cjs --set=docs/benchmark/inference-sets/records/0068-q8-col
 ## 35B 联合推理的 KV 精度
 
 默认 FP32。在 PowerShell 设置 `$env:AIOS_LAB_KV="fp16"` 后调用上面的 35B 命令，可切换主模型和 MTP 的 KV 存储。设为 `fp32` 恢复。全 Q8 权重不变。新题有 4/32 道输出不同，详见 [0085](../docs/benchmark/inference-sets/records/0085-q8-kv/README.md)。
+
+## 35B 全 Q8 的四个可选开关
+
+以下通过批量入口调用独立的 aios-lab.exe。先按前文构建并准备本机权重。建议在单独的 PowerShell 会话中执行，避免继承其他实验参数。
+
+| 环境变量 | 开启值 | 适用范围 |
+|---|---|---|
+| AIOS_LAB_KV_DIRECT | 1 | 配合 AIOS_LAB_KV=fp16 和 AVX-512F，寄存器内把半精度历史转为 FP32 点积和累加 |
+| AIOS_LAB_KV_PAGES | 1 | 只读共享应用提供的公共头，每页 8 个位置。独立续写和回滚 |
+| AIOS_CPU_WAVE_DEPTH | 8 | 每路最多 8 个连续草稿候选，每批含主位置总计不超过 16。原默认 auto |
+| AIOS_LAB_REUSE_ROWS | 1 | 全 Q8 热点路径，同层同批、激活逐位相同且所选专家顺序一致才复用 CPU 和 GPU 专家的输出 |
+
+```powershell
+$env:AIOS_QWEN4_EXE='output/aios-lab/release/aios-lab.exe'
+$env:AIOS_CPU_WEIGHTS='q8'
+$env:AIOS_CPU_HEADER='1'
+$env:AIOS_CPU_JOINT='1'
+$env:AIOS_CPU_WAVE='2'
+$env:AIOS_Q4_THREADS='10'
+$env:AIOS_Q4_PRELOAD='off'
+$env:AIOS_Q4_MTP='output/qwen4-mtp-q8-v1'
+$env:AIOS_QWEN4_PREFILL='chunked'
+$env:AIOS_LAB_Q8_DX12='head'
+$env:AIOS_LAB_HOT_PROFILE='docs/benchmark/inference-sets/records/0066-q8-hot/routes.tsv'
+$env:AIOS_LAB_HOT_K='42'
+$env:AIOS_LAB_KV='fp16'
+$env:AIOS_LAB_KV_DIRECT='1'
+$env:AIOS_LAB_KV_PAGES='1'
+$env:AIOS_CPU_WAVE_DEPTH='8'
+$env:AIOS_LAB_REUSE_ROWS='1'
+node tools/qwen4-cpu.cjs --set=docs/benchmark/inference-sets/records/0086-q8-share/fixed.tsv 16 96
+```
+
+查看 kv_direct、sealed_pages、extra5_8、kept5_8、cpu_saved 和 gpu_saved 核实触发。关闭三个布尔开关时设为 0，深度恢复 auto，KV 默认 fp32。[0086 逐项测试和组合验证](../docs/benchmark/inference-sets/records/0086-q8-share/README.md)以原 FP16 为基线。FP16 与 FP32 的历史输出差异见 0085。
