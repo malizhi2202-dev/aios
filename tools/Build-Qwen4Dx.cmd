@@ -21,6 +21,7 @@ if /i "%~1"=="timing" set "OUT=output\35-lab-timing"
 if /i "%~1"=="undo" set "OUT=output\35-lab-undo"
 if /i "%~1"=="reuse" set "OUT=output\35-lab-reuse"
 if /i "%~1"=="ple" set "OUT=output\35-lab-ple"
+if /i "%~1"=="general" set "OUT=output\aios-lab"
 if not exist "%OUT%\release" mkdir "%OUT%\release" || goto :fail
 if defined VSCMD_VER goto :compile
   for /f "usebackq tokens=*" %%V in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%V"

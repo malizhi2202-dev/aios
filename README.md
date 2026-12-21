@@ -1,10 +1,14 @@
 # AIOS
 
-**中文** · [English](README.en.md) · [纯 CPU 实测成绩](#windows-cpu-benchmarks) · [性能报告](BENCHMARK.md) · [推理引擎](aios-inference/README.md) · [应用开发指南](docs/APP-DEVELOPMENT.md)
+**中文** · [English](README.en.md) · [自研通用推理引擎](aios-inference-lab/README.md) · [纯 CPU 实测成绩](#windows-cpu-benchmarks) · [性能报告](BENCHMARK.md) · [原推理引擎](aios-inference/README.md) · [应用开发指南](docs/APP-DEVELOPMENT.md)
 
 AIOS 是用 Rust 编写的 x86_64 操作系统原型。它把模型放进本机的操作流程，让你用一句话打开应用、查询目录或发起文件操作，写入前可以先确认。
 
 我们希望同一套推理代码既能在内存有限的虚拟机里离线问答，也能在 Windows 上独立运行。两版 AIOS 都使用 CPU，Windows 端可以选择 CPU 或 NVIDIA GPU。
+
+## 自研通用推理引擎
+
+[AIOS Lab](aios-inference-lab/README.md) 用同一个 Windows 程序运行 Qwen3 4B、0.6B 和 Qwen4 35B-A3B。前两者已在 CPU 验证，35B 已验证 CPU 与 DirectX 12 混合推理。其他兼容模型可以使用模型路径和 token ID 接口。[多模型功能验证](docs/benchmark/records/20261221-general-lab/README.md)与下方历史性能成绩分开记录。
 
 ## 推理性能
 

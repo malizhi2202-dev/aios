@@ -51,6 +51,7 @@ node tools/experiments.cjs --check
 | [CACHE-TRIM-0037](records/cache-trim-0037/README.md) | 35B 混合 | 0037 按现有策略精简未加载的文件 | 已采用 | 对照 0065 单路和 8 路各 32 题，1024 个输出 token 全部匹配，移除 7.64 GiB | 当前 policy 专用，变更需重建完整缓存 |
 | [CACHE-CLEANUP-RUST-R1-4B](records/cache-cleanup-rust-r1-4b/README.md) | 工作区清理 | Rust 调试缓存、R1 重复盘、4B GGUF 副本 | 已采用 | 释放空间实测 11.43 GiB。R1 独立文件已试还原，4B 启动脚本路径及文件摘要已核对 | 未启动推理或来宾，按需恢复旧 R1 盘 |
 | [CACHE-CLEANUP-0034-0036](records/cache-cleanup-0034-0036/README.md) | 35B 缓存 | 用户确认清理旧列布局与双精度中间权重 | 已采用 | 释放 41.529 GiB，保留校验清单及 0037 运行权重 | 复跑 0034 列布局、0036 或重新打包 0037 前需重建相应缓存 |
+| [20261221-GENERAL](records/20261221-general-lab/README.md) | 通用引擎 | 新程序接入多模型生成和文本入口 | 已采用 | 4B、0.6B 各 32/32 与 0054 一致，35B 4/4 与 0068 一致。补齐 resident 模块，修正 DX12 日志读取 | 小模型 CPU、35B 混合，其他架构仅合成测试，不做性能排名 |
 | [0082-REPEAT](inference-sets/records/0082-q8-ple-repeat/README.md) | 35B DX12 | 0082 首次原题复跑预填充期间监控中断后独立复测 | 未复现 | 0081 组合 E 全 32 题逐步一致，29 号首字 1.303 秒，生成 15.45 token/s，PLE 0.74 ms/token | 首次异常记录保留，两次均不计入新题排名 |
 | [0082-WARM](inference-sets/records/0082-q8-ple/README.md) | 35B DX12 | 读取接近时补测 A3→D3，反向用 D2→A2 | 不采用 | 256 组 14.74→14.83，反序 +0.74%、正序 +0.41%。两组各 5/8 长题变慢，去掉 1 号合并 −0.24% | 投影耗时 −1.89%，默认关。逐题分析舍入断言已修正，未改结果 |
 | [0082-PLE](inference-sets/records/0082-q8-ple/README.md) | 35B DX12 | 拆解 PLE 查表、文件读取、K/V 投影和后处理 | 已采用 | 仅实验计时，默认关。0081 原题 E 两轮输出一致，29 号生成 PLE 3.46、0.74 ms/token。首次首字阶段监控中断，独立复跑 | 历史 16.98 未复现，额外时间 85% 集中在第 30 至 49 步，根因未定 |

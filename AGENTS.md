@@ -18,9 +18,9 @@
 | 对比模型推理质量和性能 | [aios-inference](.agents/skills/aios-inference/SKILL.md) |
 | 打包、核验、安装或回滚镜像 | [aios-release](.agents/skills/aios-release/SKILL.md) |
 
-## 35B 推理引擎硬性约束
+## 自研通用推理引擎
 
-涉及 Qwen4-35B-A3B 时先读 [研发目标与验收标准](docs/AIOS-Qwen4-35B-goals.md)。新引擎完全不依赖 CUDA、cuDNN、cuBLAS、TensorRT、第三方推理框架、计算内核或加速库。允许系统原生接口、硬件驱动、DirectX 12、HLSL 和 CPU 原生指令。原纯 CPU 版本 `cpu-resident-20261220`（`dc99050`）冻结，只作对照。新 CPU、GPU 和混合路线独立开发，禁止改动原路线。按全 Q8、Q8＋Q4 混合精度、全 Q4 的顺序分组串行测试。
+新引擎在 [aios-inference-lab/](aios-inference-lab/README.md) 开发，面向 4B、0.6B、35B 和其他兼容模型。共用能力放在通用层，分词、结构、量化、设备和调度按模型适配。原 CPU、CUDA 和 CUDA＋CPU 程序随 `refs/heads/dev` 冻结，纯 CPU 标签 `cpu-resident-20261220`（`dc99050`）保留。新引擎完全不依赖 CUDA、cuDNN、cuBLAS、TensorRT、第三方推理框架、计算内核或加速库。允许系统原生接口、硬件驱动、DirectX 12、HLSL 和 CPU 原生指令。涉及 Qwen4-35B-A3B 时再读 [35B 目标与验收标准](docs/AIOS-Qwen4-35B-goals.md)，按全 Q8、Q8＋Q4 混合精度、全 Q4 的顺序分组串行测试。
 
 ## 实验先查后跑
 

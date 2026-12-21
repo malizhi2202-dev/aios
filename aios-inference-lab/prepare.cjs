@@ -4,7 +4,7 @@ const fs=require('node:fs'),path=require('node:path'),{execFileSync}=require('no
 const git=(...args)=>execFileSync('git',args,{cwd:path.dirname(__dirname)});
 const base='dc990507d0295199b2dd830111246038c8ab6856';
 const prefix='aios-inference/', out=path.resolve(__dirname,'../output/35-lab-src');
-const selected=/^src\/(?:[^/]+\.rs|kernel\/.+\.rs|host\/(?:(?:adaptive|cpu|gguf|guide|mapping|q8_packed|reuse|safetensors|scheduler|scheduler\/history|generic_guide|transposed|working_set)\.rs|qwen4\/.*\.rs))$/;
+const selected=/^src\/(?:[^/]+\.rs|kernel\/.+\.rs|host\/(?:(?:adaptive|aios_fmt|cpu|generic|generic\/resident|gguf|guide|kvcache|mapping|onnx|q8_packed|reuse|safetensors|scheduler|scheduler\/history|generic_guide|transposed|working_set)\.rs|qwen4\/.*\.rs))$/;
 const files=new Map();
 for(const line of git('ls-tree','-r',base,prefix+'src').toString().trim().split('\n')){
     const [meta,name]=line.split('\t'), local=name.slice(prefix.length);

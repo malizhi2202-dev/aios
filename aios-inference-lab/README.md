@@ -1,4 +1,43 @@
-# Qwen4-35B-A3B 独立实验引擎
+# AIOS Lab 自研通用推理引擎
+
+在 Windows x64 上使用同一份 `aios-lab.exe`。通过模型结构、权重格式和分词器选择推理路径。35B 的专家布局和显存策略只在对应模型上使用。原 CPU、CUDA 和 CUDA＋CPU 引擎随 `refs/heads/dev` 冻结。
+
+| 模型 | 文本入口 | 当前实测范围 |
+|---|---|---|
+| Qwen3-4B-Instruct-2507 Q4_K_M | `4B` | CPU，8 线程，FP16 分页 KV，253 个矩阵重排，独立生成 |
+| Qwen3-0.6B Q4_K_M | `0.6B` | CPU，8 线程，FP16 分页 KV，197 个矩阵重排，独立生成 |
+| Qwen4-35B-A3B 全 Q8 | `35B` | 10 个 CPU 线程，D3D12 词表和热点专家，Q8 MTP |
+| 其他兼容模型 | `generate` 加模型路径及分词后的 ID | 通用 CPU 加载和生成。已测试合成 Llama 结构及合成 MoE，其他真实权重需逐个核验 |
+
+## 从仓库根目录运行
+
+使用 Visual Studio x64 C++ Build Tools、带 dxc 的 Windows SDK、Rust 和 Node.js，保留完整 Git 历史与本地模型。以下构建只需执行一次，开启本机 CPU 指令优化。
+
+```powershell
+tools/Build-Qwen4Dx.cmd general
+if ($LASTEXITCODE) { throw 'Build failed' }
+node aios-inference-lab/ask.cjs 4B "解释一下什么是共振。" 128
+node aios-inference-lab/ask.cjs 0.6B "介绍下共振。" 256
+node aios-inference-lab/ask.cjs 35B "键盘有啥特点？" 128
+```
+
+[文本入口](ask.cjs)每次启动一个进程。小模型分别从 `models/` 下同名 GGUF 读取各自的词表和权重。0.6B 可能先输出思考内容。35B 使用本机 8 GB 显存配置，需准备 `models/qwen4-parts`、`output/qwen4-q8-v1`、`output/qwen4-mtp-q8-v1` 和 0066 热点表。仅支持单行问题，输入和生成上限合计不超过 2048 token。35B 分词脚本显式调用新程序，不会回退到旧程序。
+
+## 其他模型与连续请求
+
+通用 CPU 命令为 `aios-lab.exe generate MODEL MAX_NEW THREADS [STOP_ID,...]`。使用可信本地权重。模型只加载一次，每行输入一个独立请求的十进制 token ID，空格分隔。每题清空 KV，输出一行 JSON，含输入长度、停止原因和生成 ID。若指定停止 ID，输出包含该 ID，未指定则生成到上限。
+
+```powershell
+$exe='output/aios-lab/release/aios-lab.exe'
+Get-Content docs/benchmark/inference-sets/records/0054-gguf-resident/ids.tsv |
+  & $exe generate models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf 16 8 151645,151643
+```
+
+使用其他模型时请替换文件、分词器、模板及停止 ID。加载器支持识别 GGUF、Safetensors、AIOS 和部分 ONNX 权重，自研 ONNX 文件解析器不调用 ONNX Runtime。容器可识别不能保证架构、张量布局和量化都兼容。适配新架构时，先用已知输出验证 token，再测性能。[本轮功能证据](../docs/benchmark/records/20261221-general-lab/README.md)没有覆盖小模型的 GPU 加速。
+
+## 35B 专项和早期命令
+
+早期测试使用的 `qwen4-lab.exe` 仍由同一份实验代码构建。
 
 [工作区目标](../docs/AIOS-Qwen4-35B-goals.md) · [CPU 预读结果](../docs/benchmark/inference-sets/records/0063-lab-q8/README.md) · [Q8 混合推理](../docs/benchmark/inference-sets/records/0064-dx-q8/README.md) · [0065](../docs/benchmark/inference-sets/records/0065-lab-formats/README.md) · [Q4 D3D12](DX12.md)
 

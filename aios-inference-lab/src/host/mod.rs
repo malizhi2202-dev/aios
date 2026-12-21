@@ -1,4 +1,10 @@
 pub mod adaptive;
+pub mod aios_fmt;
+pub mod generic;
+mod generic_guide;
+pub mod kvcache;
+// Native file parser only. No ONNX Runtime or third-party execution provider.
+pub mod onnx;
 #[allow(dead_code)]
 mod cpu;
 pub mod gguf;
