@@ -1,7 +1,62 @@
-use super::super::model::{Cache, Undo};
+use super::super::model::{Cache, Undo, SwapStats};
 use super::*;
 
 type Predictions = (Vec<usize>, Vec<Vec<f32>>);
+// One controller per single-lane wave. Measure rollback and replay as part
+// of the cost paid per committed token. The first proposal stays enabled.
+struct DepthControl {
+    cap: usize,
+    mean: f64,
+    changes: usize,
+    steps: [usize; 4],
+}
+impl DepthControl {
+    fn new() -> Self {
+        Self { cap: 3, mean: 0., changes: 0, steps: [0; 4] }
+    }
+    fn observe(&mut self, proposed: usize, kept: usize, seconds: f64) {
+        self.steps[self.cap - 1] += 1;
+        let cost = seconds / (1 + kept) as f64;
+        let old = self.cap;
+        if proposed > kept && cost > self.mean * 1.1 && self.mean > 0. {
+            self.cap = self.cap.min(kept + 1);
+        } else if kept == self.cap && (self.mean == 0. || cost <= self.mean * 1.1) {
+            self.cap = (self.cap + 1).min(4);
+        }
+        self.changes += usize::from(old != self.cap);
+        self.mean = if self.mean == 0. { cost } else { 0.75 * self.mean + 0.25 * cost };
+    }
+}
+#[test]
+fn depth_uses_committed_cost_and_recovers_without_disabling_mtp() {
+    let mut c = DepthControl::new();
+    c.observe(0, 0, 0.08);
+    c.observe(3, 3, 0.16);
+    assert_eq!(c.cap, 4);
+    c.observe(4, 2, 0.12);
+    assert_eq!(c.cap, 4);
+    c.observe(4, 0, 0.15);
+    assert_eq!(c.cap, 1);
+    for n in 1..=4 {
+        c.observe(n, n, 0.06);
+    }
+    assert_eq!((c.cap, c.changes), (4, 5));
+}
+// Diagnostic only. Never put a stop token inside a speculative prefix.
+fn propose(id: usize, margin: f32, gate: f32, probe: bool) -> bool {
+    !matches!(id, 248044 | 248046) && (probe || margin >= gate)
+}
+
+#[test]
+fn probe_preserves_stop_and_normal_confidence_gates() {
+    for id in [248044, 248046] {
+        assert!(!propose(id, 10., 1., true));
+        assert!(!propose(id, 10., 1., false));
+    }
+    assert!(!propose(8, 0., 1., false));
+    assert!(propose(8, 0., 1., true));
+    assert!(propose(8, 1., 1., false));
+}
 fn confirmed(proposals: &[usize], first: usize, following: &[usize]) -> usize {
     assert_eq!(proposals.len(), following.len());
     proposals
@@ -80,6 +135,13 @@ pub(super) fn execute(
         ..Default::default()
     };
     let mut draft = Stats::default();
+    let opt = |name: &str| match std::env::var(name).as_deref() {
+        Ok("1") => Some(false),
+        Ok("verify") => Some(true),
+        _ => None,
+    };
+    s.together = opt("AIOS_LAB_Q8_TOGETHER");
+    s.swap = opt("AIOS_LAB_Q8_SWAP").map(|verify| SwapStats { verify, saves: 0 });
     let order = std::env::var("AIOS_LAB_COLD_FIRST").unwrap_or_else(|_| "0".into());
     assert!(matches!(order.as_str(), "0" | "1"), "AIOS_LAB_COLD_FIRST must be 0 or 1");
     s.cold_first = order == "1";
@@ -97,6 +159,21 @@ pub(super) fn execute(
     assert!(matches!(hits.as_str(), "0" | "1" | "verify"));
     s.pair_hits = hits != "0";
     s.verify_hits = hits == "verify";
+    let quad = std::env::var("AIOS_LAB_QUAD_HITS").unwrap_or_else(|_| "0".into());
+    assert!(matches!(quad.as_str(), "0" | "1" | "verify"));
+    s.quad_hits = quad != "0";
+    s.check_quad = quad == "verify";
+    if s.quad_hits {
+        use crate::host::q8;
+        assert!(cfg!(target_feature = "avx512vnni") && !s.pair_hits
+            && q8::vnni_mode() == q8::VnniMode::Q16 && q8::weight_format() == q8::WeightFormat::Q8,
+            "quad hits require Q8 VNNI Q16 and no paired hit workers");
+    }
+    s.draft_prefetch = super::enabled("AIOS_LAB_DRAFT_PREFETCH");
+    if s.draft_prefetch {
+        assert!(std::env::var("AIOS_LAB_Q8_LOOKAHEAD").map_or(true, |v| v == "0"),
+            "choose either primary or draft prefetch");
+    }
     if std::env::var("AIOS_LAB_MOE_STATS").as_deref() == Ok("1") || s.check_rows || s.verify_hits {
         s.moe_parts = Some(Default::default());
     }
@@ -111,6 +188,13 @@ pub(super) fn execute(
         Ok(s) => (s.parse::<usize>().expect("wave depth 1..8 or auto"), false),
     };
     assert!((1..=8).contains(&depth_cap));
+    let adaptive = super::enabled("AIOS_LAB_ADAPT_DEPTH") && auto_depth && lanes.len() == 1;
+    let mut control = DepthControl::new();
+    let probe = super::enabled("AIOS_LAB_VERIFY8");
+    if probe {
+        assert!(lanes.len() == 1 && depth_cap == 7 && !auto_depth,
+                "VERIFY8 requires a single stream and AIOS_CPU_WAVE_DEPTH=7");
+    }
     let mut proposed = [0usize; 8];
     let mut kept = [0usize; 8];
     // 0045 used one prompt position per lane. Keep this switch local to Qwen4 joint waves.
@@ -226,13 +310,15 @@ pub(super) fn execute(
                 .unwrap();
             scored += 1;
             base[i] = v.draft.kv.len();
-            if margin >= first_margin && !matches!(id, 248044 | 248046) {
+            if propose(id, margin, first_margin, probe) {
                 v.ids.push(id);
                 tails[i] = Some((id, margin, h));
                 slots -= 1;
             }
         }
-        let step_depth = if auto_depth {
+        let step_depth = if adaptive {
+            control.cap
+        } else if auto_depth {
             if n == 1 { depth_cap } else { 1 }
         } else {
             depth_cap
@@ -256,8 +342,8 @@ pub(super) fn execute(
                 let v = &mut *active[i];
                 let (id, margin, h) = tails[i].take().unwrap();
                 if v.ids.len() + 1 >= v.prompt + v.limit
-                    || margin < 2.5 + 0.5 * (step - 1).min(2) as f32
-                    || (step < 4 && v.budget.stop(step, margin).is_some())
+                    || (!probe && (margin < 2.5 + 0.5 * (step - 1).min(2) as f32
+                        || (step < 4 && v.budget.stop(step, margin).is_some())))
                 {
                     continue;
                 }
@@ -267,7 +353,7 @@ pub(super) fn execute(
                 scored += 1;
                 // A rejected suffix consumes target work without yielding tokens.
                 let gate = if n >= 4 { 3.0 } else { 2.0 } + 0.5 * (step - 1).min(2) as f32;
-                if confidence >= gate && !matches!(next, 248044 | 248046) {
+                if propose(next, confidence, gate, probe) {
                     v.ids.push(next);
                     tails[i] = Some((next, confidence, hidden));
                     slots -= 1;
@@ -287,7 +373,10 @@ pub(super) fn execute(
         }
         s.draft_ms += t.elapsed().as_secs_f64() * 1000.;
         s.attempted += extra.len();
+        let target_start = probe.then(Instant::now);
         let (tokens, mut h) = forward(d, &mut active, &extra, true, &mut s, &mut undo);
+        let target_end = probe.then(Instant::now);
+        let mut rollback_ns = 0;
         let mut accepted = 0;
         let mut offset = 0;
         let cost = t.elapsed();
@@ -300,14 +389,18 @@ pub(super) fn execute(
                 tokens[i],
                 &tokens[n + offset..n + offset + count],
             );
-            let restore = (matched < count && s.core.is_some()).then(Instant::now);
+            let restore = (matched < count && (probe || s.core.is_some())).then(Instant::now);
             for k in (matched..count).rev() {
                 for (layer, st) in undo.iter_mut().zip(&mut v.state) {
                     layer[offset + k].rollback(st)
                 }
             }
-            if let (Some(t), Some(parts)) = (restore, &mut s.core) {
-                parts[s.after_first as usize].rollback += t.elapsed().as_nanos() as u64;
+            if let Some(t) = restore {
+                let ns = t.elapsed().as_nanos() as u64;
+                rollback_ns += ns;
+                if let Some(parts) = &mut s.core {
+                    parts[s.after_first as usize].rollback += ns;
+                }
             }
             if matched > 0 {
                 let replay = Instant::now();
@@ -339,6 +432,14 @@ pub(super) fn execute(
             assert!(v.ids.len() <= v.prompt + v.limit);
         }
         debug_assert_eq!(offset, extra.len());
+        if adaptive && s.after_first {
+            control.observe(extra.len(), accepted, t.elapsed().as_secs_f64());
+        }
+        if let (Some(begin), Some(end)) = (target_start, target_end) {
+            println!("verify8={wave} step={} width={} accepted={accepted} draft_ns={} target_ns={} rollback_ns={rollback_ns} post_ns={}",
+                dt.len(), n + extra.len(), begin.duration_since(t).as_nanos(),
+                end.duration_since(begin).as_nanos(), end.elapsed().as_nanos());
+        }
         let now = start.elapsed().as_secs_f64();
         for v in active {
             v.end = now;
@@ -355,6 +456,10 @@ pub(super) fn execute(
         }
         dt.push(((now - last) * 1000., n, extra.len(), accepted));
         last = now;
+    }
+    if s.quad_hits || adaptive || s.draft_prefetch {
+        println!("experiment={wave} quad_vectors={} checked={} adaptive={} changes={} caps={:?} draft_probes={} predict_ms={:.4}",
+            s.quad_vectors, s.check_quad, adaptive, control.changes, control.steps, s.draft_probes, s.predict_ms);
     }
     println!(
         "wave={wave} lanes={} first={first:.8} last={last:.8} decoded={decoded} shared={} decode_shared={} misses={} wait_ms={:.4} moe_ms={:.4} jobs={} tiles={} tile_reuse={} queued={} ready={} scored={scored} attempted={} accepted={} draft_ms={:.4} depth={depth_cap} auto_depth={auto_depth} cache={retained} proposed={},{},{},{} kept={},{},{},{} prefetch={} useful={} times={dt:?}",
@@ -385,6 +490,13 @@ pub(super) fn execute(
     );
     println!("reuse_wave={wave} cpu_saved={} gpu_saved={} extra5_8={:?} kept5_8={:?}",
              s.reused_cpu, s.reused_gpu, &proposed[4..], &kept[4..]);
+    if let Some(swap) = &s.swap {
+        println!("state_swap={wave} saves={} verify={}", swap.saves, swap.verify);
+    }
+    if let Some(verify) = s.together {
+        println!("shared_cpu={wave} batches={} joint_ms={:.6} verify={verify}",
+                 s.joint_shared, s.joint_shared_ms);
+    }
     if std::env::var("AIOS_LAB_PHASE_STATS").as_deref() == Ok("1") {
         let (m, f, w, g, e, h, a) = at_first;
         println!(

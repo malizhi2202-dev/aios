@@ -53,6 +53,19 @@ impl Expert {
         let (gate, up) = gate.split_at(GATE / 2);
         (gate, up, down)
     }
+    #[cfg(target_feature = "avx512vnni")]
+    pub(super) fn quad<const N: usize>(&self, x: [&[f32]; N]) -> [Vec<f32>; N] {
+        let (_, _, down) = self.q8_projections();
+        let mut mid = q8::expert_quad(self.gate.slice(), x);
+        for row in &mut mid {
+            let (gate, up) = row.split_at_mut(512);
+            for (a, b) in gate.iter_mut().zip(up) {
+                *a = super::model::silu(*a) * *b;
+            }
+            row.truncate(512);
+        }
+        q8::expert_quad(down, mid.each_ref().map(Vec::as_slice))
+    }
     pub(super) fn tiled<const N: usize>(&self, x: [&[f32]; N], z: [&[f32]; N]) -> [Vec<f32>; N] {
         assert!(self.guided.is_none() && !self.is_column());
         let (g, d) = (self.gate.slice(), self.down.slice());
@@ -189,6 +202,10 @@ pub(super) struct ColdStats {
     pub compute_ms: f64,
 }
 impl ColdStats {
+    pub(super) fn configure(&mut self, enabled: bool, decode_only: bool) {
+        self.enabled = enabled;
+        self.decode_only = decode_only;
+    }
     pub(super) fn active(&self, after_first: bool) -> bool {
         self.enabled && (!self.decode_only || after_first)
     }

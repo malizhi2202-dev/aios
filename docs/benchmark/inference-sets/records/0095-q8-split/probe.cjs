@@ -1,0 +1,28 @@
+// Historical inputs only. Write no private prompts or states into git.
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+const {spawnSync}=require('node:child_process');
+const {digest}=require('../../../../../aios-inference-lab/iq3.cjs');
+const tag=process.argv[2]||'probe1';
+assert(/^probe\d+$/.test(tag));
+const old=fs.readFileSync(path.join(__dirname,'guard1.txt'),'utf8').trim().split(/\r?\n/);
+const {opts,args}=JSON.parse(old[0]);
+const dir='output/aios-dflash-0095/release/',exe=dir+'aios-lab.exe',file='output/dflash2-0095-'+tag+'.f32';
+const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('AIOS_')));
+Object.assign(opts,{AIOS_QWEN4_EXE:exe,AIOS_DX_VERIFY:'0',AIOS_LAB_Q8_Z_SPLIT:'0',AIOS_LAB_DFLASH_CAPTURE:file});
+const log=path.join(__dirname,tag+'.txt'), fd=fs.openSync(log,'wx');
+const hash=f=>digest(fs.readFileSync(f));
+const hashes=Object.fromEntries([exe,dir+'aios_dx12.dll',args[1].slice(6)].map(f=>[f,hash(f)]));
+fs.writeSync(fd,JSON.stringify({args,opts,hashes})+'\n');
+const r=spawnSync(process.execPath,args,{env:{...env,...opts},stdio:['ignore',fd,fd],windowsHide:true});
+fs.writeSync(fd,JSON.stringify({status:r.status})+'\n');fs.closeSync(fd);
+assert.equal(r.status,0);
+const lines=fs.readFileSync(log,'utf8').split(/\r?\n/);
+const sig=a=>a.filter(s=>s.startsWith('done=')).map(s=>s.split(' ttft=')[0]+' '+s.split(' tokens=')[1]);
+assert.equal(sig(lines).length,4);
+assert.deepEqual(sig(lines),sig(old));
+assert.deepEqual(lines.filter(s=>s.startsWith('request=')),old.filter(s=>s.startsWith('request=')));
+const probe=lines.filter(s=>s.startsWith('draft_probe='));
+assert.equal(probe.length,1);
+const n=Number(probe[0].match(/^draft_probe=(\d+) /)[1]);
+assert.equal(fs.statSync(file).size,n*10240*4);
+console.log(JSON.stringify({tag,n,capturedSha256:hash(file),matched:4}));

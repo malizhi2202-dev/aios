@@ -1,0 +1,50 @@
+{"opts":{"AIOS_QWEN4_EXE":"output/aios-lab/release/aios-lab.exe","AIOS_CPU_WEIGHTS":"q8","AIOS_CPU_JOINT":"1","AIOS_CPU_HEADER":"1","AIOS_Q4_MTP":"output/qwen4-mtp-q8-v1","AIOS_Q4_THREADS":"10","AIOS_QWEN4_PREFILL":"chunked","AIOS_Q4_PRELOAD":"off","AIOS_CPU_WAVE":"1","AIOS_Q4_GPU_HEAD":"0","AIOS_Q4_DX12":"off","AIOS_CPU_RESIDUAL_DIR":"off","AIOS_CPU_Q8_MMAP":"0","AIOS_CPU_VECTOR_TOP":"0","AIOS_LAB_Q8_DX12":"head","AIOS_LAB_KV":"fp32","AIOS_LAB_GSQ_GPU":"1","AIOS_LAB_GSQ_VERIFY":"1","AIOS_LAB_GSQ_CHAIN":"1","AIOS_LAB_GSQ_LAYERS":"7,13,37","AIOS_LAB_HOT_K":"36","AIOS_LAB_HOT_PROFILE":"docs/benchmark/inference-sets/records/0066-q8-hot/routes.tsv"},"args":["tools/qwen4-cpu.cjs","--set=docs/benchmark/inference-sets/records/0068-q8-cold/quick.tsv","16","96"],"hashes":{"output/aios-lab/release/aios-lab.exe":"02ac345396cb2a1f61f1538da69413662ef2975b9a6c56429a8ad7a2689029c9","output/aios-lab/release/aios_dx12.dll":"13f8ca085461f1f50db9a39c0c62a51c5638a83630dc658d7f889d390add086f","docs/benchmark/inference-sets/records/0068-q8-cold/quick.tsv":"18875efc09ee2286634f50b837f2824ea9d0ef395032e2fb0e1794bf59ffbc70","models/qwen4-parts/tiktoken.model":"0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315","output/qwen4-q8-v1/hashes.tsv":"0d8aa12f4dcf136609f646cbd630da8696e66164641afcb1be4d4057154bd053","output/qwen4-mtp-q8-v1/hashes.tsv":"c68adf9b5cdf141b686092e9c1f9682ac65ba28d70ad1582cfd7c0e66d551519","models/gsq-7-gate.bin":"257e59f9a30b436e9b31ae02c43ffd06bd697da4f8f4049e6e9bf7e7133e8704","models/gsq-7-up.bin":"3cf60ca76d336e485ff8ba356d0130cbefed51863e2154734302935aa7fc631e","models/gsq-7-down.bin":"f330628a65eff7a766255f11b7e69e4466dbcc25cb7b21640dde731c4eac8c58","models/gsq-13-gate.bin":"9009950480196964dc380f25dd51f3fa05bb9b068472fb0471044542f7520297","models/gsq-13-up.bin":"f5e174b7f2cec3e9695770b00f7760e5d8cc6d08ef9c858b4ab7c56387d5af06","models/gsq-13-down.bin":"8e179c9610cbe2f82e3ecdc560508f909a1a457ed12cbb266ba220d18264a6ca","models/gsq-37-gate.bin":"d2c109f64fe3ee45007610dd798822ed363d4f96289696f803929538bb5df312","models/gsq-37-up.bin":"d8488dce620356fc77dd7534b34f4d66125c5b0ae4dbeffef5d8a1de1245e75e","models/gsq-37-down.bin":"7f4b14aa5731079b0a51bf26ad214b5ad977045ae7b0c61f31f7de8bebe24ec6","docs/benchmark/inference-sets/records/0066-q8-hot/routes.tsv":"b6e265b463bc1cf73c26dc7a44e4575a4f87e52f9efe14201019fbbf796813de"}}
+AIOS Lab mixed Q8 + GSQ routed experts layer=7
+AIOS Lab mixed Q8 + GSQ routed experts layer=13
+AIOS Lab mixed Q8 + GSQ IQ3_XXS routed experts layer=37
+dx12_device=NVIDIA GeForce RTX 5070 Laptop GPU dedicated_mib=7891 shader=cs_6_4
+gsq_upload=7 types=[21, 21, 21]
+gsq_upload=13 types=[18, 18, 21]
+gsq_upload=37 types=[18, 18, 18]
+gsq_dx_bytes=994068480 gsq_verify=true
+dx12_device=NVIDIA GeForce RTX 5070 Laptop GPU dedicated_mib=7891 shader=cs_6_4
+hot_room_mib=5288 requested_k=36
+hot_k=36 hot_mib=4495 upload_ms=4337.538
+dx12_expert_layers=0
+dx12_mode=head matrices=1 bytes=572129280 verify=false init_ms=6039.926
+waves=1 weights=All wfmt=Q8 threads=10 cap=96 residual=false prefix=16 load_ms=7423.373 direct=true mtp=true kv=fp32 wide=true vnni=Q16 depth=auto joint=true
+preload_ready pid=41096 requested=off supported=false
+request=0 limit=16 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 110230, 136295, 98432, 10992, 248046, 198, 248045, 74455, 198, 248068, 248069]
+kv_direct=false kv_pages=false sealed_pages=0
+wave=0 lanes=1 first=4.27647050 last=6.24473700 decoded=15 shared=2561 decode_shared=1317 misses=916 wait_ms=706.7348 moe_ms=2392.5519 jobs=6399 tiles=31760 tile_reuse=8256 queued=0 ready=0 scored=14 attempted=10 accepted=8 draft_ms=121.4484 depth=4 auto_depth=true cache=false proposed=7,2,1,0 kept=5,2,1,0 prefetch=0 useful=0 times=[(4276.4705, 1, 0, 0), (315.59009999999967, 1, 2, 2), (424.8045999999999, 1, 3, 3), (269.13620000000014, 1, 1, 0), (260.03549999999984, 1, 1, 1), (257.5492000000006, 1, 1, 1), (230.67949999999993, 1, 1, 0), (210.47139999999942, 1, 1, 1)]
+reuse_wave=0 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+peak_bytes=13039177728 rss_bytes=12769931264 faults=5940719 cpu_ms=30171
+done=0 input=27 output=16 stop=limit ttft=4.27647050 total=6.24473700 tokens=[2, 220, 110230, 99996, 98432, 271, 110230, 121186, 106466, 3709, 97155, 96200, 142401, 95860, 97431, 4960]
+{"text":"# 键盘的主要特点\n\n键盘的种类繁多，以下从不同角度来介绍："}
+request=1 limit=16 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 144962, 108841, 96074, 141006, 3709, 110334, 111628, 136593, 104229, 99585, 97493, 1710, 97790, 97025, 104213, 117443, 95726, 98645, 1710, 248046, 198, 248045, 74455, 198, 248068, 248069]
+wave=1 lanes=1 first=2.74106030 last=5.03634740 decoded=15 shared=4211 decode_shared=1380 misses=1059 wait_ms=569.2185 moe_ms=3615.8526 jobs=10509 tiles=69248 tile_reuse=20560 queued=0 ready=0 scored=15 attempted=11 accepted=6 draft_ms=97.8595 depth=4 auto_depth=true cache=false proposed=7,4,0,0 kept=4,2,0,0 prefetch=0 useful=0 times=[(2741.0603, 1, 0, 0), (159.8128000000001, 1, 0, 0), (327.17580000000004, 1, 2, 2), (244.81779999999986, 1, 1, 0), (303.60999999999996, 1, 2, 0), (218.7964, 1, 1, 1), (239.0273999999999, 1, 1, 0), (337.758, 1, 2, 2), (310.86740000000026, 1, 2, 1), (153.42150000000032, 1, 0, 0)]
+reuse_wave=1 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+peak_bytes=16128278528 rss_bytes=15856553984 faults=6800338 cpu_ms=49437
+done=1 input=42 output=16 stop=limit ttft=2.74106030 total=5.03634740 tokens=[332, 97493, 95744, 4960, 109064, 104253, 108886, 99472, 95999, 106173, 96460, 332, 198, 96123, 104229, 99585]
+{"text":"**建议一：设定合适的加热温度与使用时段**\n将热水器的"}
+request=2 limit=16 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 72240, 6872, 82798, 16812, 25899, 13, 5272, 4145, 4105, 13, 248046, 198, 248045, 74455, 198, 248068, 248069]
+wave=2 lanes=1 first=1.98742680 last=4.74424320 decoded=15 shared=3289 decode_shared=1745 misses=1190 wait_ms=844.0756 moe_ms=3298.4117 jobs=8551 tiles=76816 tile_reuse=26080 queued=0 ready=0 scored=17 attempted=11 accepted=6 draft_ms=136.6118 depth=4 auto_depth=true cache=false proposed=6,2,2,1 kept=4,1,1,0 prefetch=0 useful=0 times=[(1987.4268000000002, 1, 0, 0), (188.50549999999976, 1, 0, 0), (278.01799999999986, 1, 1, 0), (156.5614000000002, 1, 0, 0), (159.15100000000004, 1, 0, 0), (288.1041999999998, 1, 1, 1), (268.8402000000001, 1, 1, 1), (316.3309999999999, 1, 1, 1), (621.8993999999998, 1, 4, 0), (479.4057, 1, 3, 3)]
+reuse_wave=2 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+peak_bytes=16854990848 rss_bytes=16583716864 faults=7081580 cpu_ms=65531
+done=2 input=33 output=16 stop=limit ttft=1.98742680 total=4.74424320 tokens=[760, 6872, 82798, 16812, 369, 264, 8193, 12872, 26310, 383, 279, 41127, 1834, 314, 279, 41127]
+{"text":"The Double Ninth Festival is a Chinese holiday celebrated on the ninth day of the ninth"}
+request=3 limit=16 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 97016, 125494, 95793, 101786, 117280, 100721, 3709, 96237, 116335, 96163, 96146, 109337, 1710, 248046, 198, 248045, 74455, 198, 248068, 248069]
+wave=3 lanes=1 first=3.27262120 last=5.61102050 decoded=15 shared=2803 decode_shared=840 misses=577 wait_ms=388.7320 moe_ms=3435.5717 jobs=8397 tiles=45856 tile_reuse=10832 queued=0 ready=0 scored=12 attempted=5 accepted=5 draft_ms=78.8364 depth=4 auto_depth=true cache=false proposed=5,0,0,0 kept=5,0,0,0 prefetch=0 useful=0 times=[(3272.6212, 1, 0, 0), (254.88509999999965, 1, 1, 1), (235.4421000000002, 1, 1, 1), (148.7316999999999, 1, 0, 0), (248.93959999999993, 1, 1, 1), (366.4029000000006, 1, 1, 1), (405.9360999999999, 1, 1, 1), (206.22189999999918, 1, 0, 0), (154.0311000000001, 1, 0, 0), (163.07620000000077, 1, 0, 0), (154.7326, 1, 0, 0)]
+reuse_wave=3 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+peak_bytes=16922181632 rss_bytes=16650469376 faults=7202755 cpu_ms=81187
+done=3 input=36 output=16 stop=limit ttft=3.27262120 total=5.61102050 tokens=[109266, 6115, 104749, 96544, 118822, 116335, 96163, 109337, 96476, 116080, 111381, 1710, 271, 95772, 145551, 95789]
+{"text":"你好！这是一份专为天文社科普活动准备的文案。\n\n在太阳系中"}
+dx12_calls=39 heads=76 experts=0 streamed=0 checked=0
+gsq_chain=true batches=162 submissions=162 gsq_ms=6988.1256 mid_changed=501442 mid_max=0.0000019073486 final_changed=684170 final_max=0.00000035762787
+gsq_gpu_vectors=[0, 0, 0, 0, 0, 0, 0, 1168, 0, 0, 0, 0, 0, 1168, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1168, 0, 0] gsq_checked=10764288
+hot_dispatches=3946 hot_checked=0 hot_busy_ms=2064.393
+hot_batches=1973 hot_vectors=25128 hot_wait_ms=479.786
+gsq_layer=7 gate_up_down_bytes=110,110,110 expert_calls=0
+gsq_layer=13 gate_up_down_bytes=98,98,110 expert_calls=0
+gsq_layer=37 gate_up_down_bytes=98,98,98 expert_calls=0
+{"tag":"quick1","status":0,"wall":30.999450399999997}

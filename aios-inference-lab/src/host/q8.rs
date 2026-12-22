@@ -1449,6 +1449,16 @@ fn project_many<const N: usize>(w: &[u8], x: [&[f32]; N], out: &mut [&mut [f32];
         }
     }
 }
+// Small full-Q8 expert batches only. Keep the pair kernel for wider batches.
+#[cfg(target_feature = "avx512vnni")]
+pub(super) fn expert_quad<const N: usize>(w: &[u8], x: [&[f32]; N]) -> [Vec<f32>; N] {
+    assert!((1..=2).contains(&N) && weight_format() == WeightFormat::Q8 && vnni_mode() == VnniMode::Q16);
+    let stride = x[0].len() / 32 * 34;
+    let mut out: [Vec<f32>; N] = std::array::from_fn(|_| vec![0.; w.len() / stride]);
+    with_acts_q16(x, |acts| project_quad(w, acts, &mut out.each_mut().map(Vec::as_mut_slice)));
+    out
+}
+
 pub(super) fn local_batch<const N: usize>(w: &[u8], x: [&[f32]; N]) -> [Vec<f32>; N] {
     assert!(
         is_x86_feature_detected!("avx2")

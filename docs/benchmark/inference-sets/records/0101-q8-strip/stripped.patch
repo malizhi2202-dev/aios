@@ -1,0 +1,541 @@
+diff --git a/aios-inference-lab/src/host/qwen4/mod.rs b/aios-inference-lab/src/host/qwen4/mod.rs
+index 6d15f76..95b3fc9 100644
+--- a/aios-inference-lab/src/host/qwen4/mod.rs
++++ b/aios-inference-lab/src/host/qwen4/mod.rs
+@@ -33,35 +33,27 @@ fn auto_slots(cap: usize, budget: usize) -> usize {
+     cap.max((budget / 4 * 4).min(108))
+ }
+ 
+-// A calibrated plan only redistributes the already approved CPU memory budget.
+-// The format fixes the CPU route stream to 40 layers after K42 filtering.
+-fn lru_limits(data: &str, cap: usize) -> Option<[usize; 40]> {
+-    let mut fields = data.split_whitespace();
+-    if fields.next()? != "q8-lru-v1" {
+-        return None;
++// 0101: reject old benchmark settings before opening a model. A stale
++// experiment must not silently report timings for a different strategy.
++fn retired_q8_option(name: &str, value: &str) -> bool {
++    match name {
++        "AIOS_LAB_Q8_TOGETHER" => value == "auto",
++        "AIOS_LAB_Q8_TAIL_THREADS" | "AIOS_LAB_Q8_LRU_PLAN" => value != "0",
++        _ => false,
+     }
+-    let mut limits = [0; 40];
+-    for slot in &mut limits {
+-        *slot = fields.next()?.parse().ok()?;
+-        if !(80..=128).contains(slot) {
+-            return None;
+-        }
+-    }
+-    (fields.next().is_none() && limits.iter().sum::<usize>() == cap.checked_mul(40)?)
+-        .then_some(limits)
+ }
+ 
+ #[test]
+-fn calibrated_lru_requires_an_exact_budget_and_shape() {
+-    let plan = format!("q8-lru-v1\n80 128 {}", "104 ".repeat(38));
+-    let limits = lru_limits(&plan, 104).unwrap();
+-    assert_eq!(&limits[..3], &[80, 128, 104]);
+-    assert!(lru_limits(&plan, 103).is_none());
+-    assert!(lru_limits(&plan.replace("80 128", "79 129"), 104).is_none());
+-    assert!(lru_limits(&plan.replace("80 128", "80"), 104).is_none());
+-    assert!(lru_limits(&format!("{plan} 104"), 104).is_none());
+-    assert!(lru_limits(&plan.replace("v1", "v2"), 104).is_none());
++fn retired_settings_reject_stale_launchers() {
++    for key in ["AIOS_LAB_Q8_TAIL_THREADS", "AIOS_LAB_Q8_LRU_PLAN"] {
++        assert!(!retired_q8_option(key, "0"));
++        assert!(retired_q8_option(key, "8"));
++    }
++    assert!(retired_q8_option("AIOS_LAB_Q8_LRU_PLAN", "slots.plan"));
++    assert!(retired_q8_option("AIOS_LAB_Q8_TOGETHER", "auto"));
++    assert!(!retired_q8_option("AIOS_LAB_Q8_TOGETHER", "verify"));
+ }
++
+ #[test]
+ fn automatic_slots_use_whole_groups_with_a_hard_ceiling() {
+     assert_eq!(auto_slots(96, 98), 96);
+@@ -115,6 +107,12 @@ pub fn run(args: Vec<String>) {
+             weights::repack_q4_16(dest, &index);
+         }
+         "decode" | "waves" | "fit-guide" | "replay" => {
++            for key in ["AIOS_LAB_Q8_TAIL_THREADS", "AIOS_LAB_Q8_LRU_PLAN", "AIOS_LAB_Q8_TOGETHER"] {
++                if let Some(value) = std::env::var_os(key) {
++                    assert!(!retired_q8_option(key, &value.to_string_lossy()),
++                            "{key} setting retired in 0101, unset it before running");
++                }
++            }
+             let force_q4 = match std::env::var("AIOS_CPU_WEIGHTS").as_deref() {
+                 Ok("q4") => true,
+                 Ok("q8") | Err(_) => false,
+@@ -319,21 +317,21 @@ pub fn run(args: Vec<String>) {
+             let enabled = |name: &str| match std::env::var(name).as_deref() {
+                 Err(_) | Ok("0") => false,
+                 Ok("1") => true,
+-                Ok("auto") if name == "AIOS_LAB_Q8_TOGETHER" => true,
+                 Ok("verify") if name != "AIOS_LAB_Q8_COMPACT" => true,
+                 _ => panic!("invalid {name}"),
+             };
+             let compact = enabled("AIOS_LAB_Q8_COMPACT");
+             let together = enabled("AIOS_LAB_Q8_TOGETHER");
+             let swap = enabled("AIOS_LAB_Q8_SWAP");
++            assert!(!together || (compact && swap),
++                    "CPU shared expert requires compact layout and state swap (0101)");
+             if compact || together {
+                 assert!(std::env::var_os("AIOS_LAB_HOT_PROFILE").is_some()
+                     && std::env::var("AIOS_LAB_Q8_CHAIN").as_deref() != Ok("1"),
+                     "compact/together require DX12 hot experts without the chained shader");
+                 assert!(!(together && shared), "CPU and GPU shared expert modes are exclusive");
+             }
+-            let tail = waves::tail_threads().is_some();
+-            if decoder.mtp_batch.is_some() || shared || compact || together || swap || tail {
++            if decoder.mtp_batch.is_some() || shared || compact || together || swap {
+                 assert!(joint_waves && !force_q4 && residual.is_none() && dx_mode == "head"
+                     && legacy.is_none() && layers.is_none(), "requires full Q8 DX12 joint waves");
+             }
+@@ -378,21 +376,6 @@ pub fn run(args: Vec<String>) {
+                     && std::env::var_os("AIOS_LAB_STAGE_TRACE").is_none(),
+                     "experimental expert and draft switches require full Q8 joint hot profiles without mmap or staging");
+             }
+-            let calibrated = std::env::var_os("AIOS_LAB_Q8_LRU_PLAN").map(|path| {
+-                assert!(joint_waves && !force_q4 && residual.is_none() && dx_mode == "head"
+-                    && legacy.is_none() && layers.is_none() && decoder.allocation.is_none()
+-                    && decoder.w.experts[0][0].mmap.is_none()
+-                    && std::env::var_os("AIOS_LAB_HOT_PROFILE").is_some()
+-                    && std::env::var("AIOS_LAB_HOT_K").as_deref() == Ok("42")
+-                    && !global && std::env::var("AIOS_LAB_LAYER_SLOTS").as_deref() != Ok("1")
+-                    && std::env::var_os("AIOS_LAB_STAGE_CACHE").is_none()
+-                    && std::env::var_os("AIOS_LAB_STAGE_TRACE").is_none()
+-                    && ["AIOS_LAB_Q8_LOOKAHEAD", "AIOS_LAB_DRAFT_PREFETCH"].iter()
+-                        .all(|k| std::env::var(k).map_or(true, |v| v == "0")),
+-                    "calibrated LRU requires full Q8 K42 joint waves without another cache policy or prefetch");
+-                let data = fs::read_to_string(path).expect("read AIOS_LAB_Q8_LRU_PLAN");
+-                lru_limits(&data, cap).expect("expected 40 LRU limits of 80..128 matching the CPU slot budget")
+-            });
+             if legacy.is_some() || layers.is_some() {
+                 assert!(joint_waves && !force_q4 && residual.is_none()
+                     && decoder.w.experts[37][0].mmap.is_none()
+@@ -458,15 +441,7 @@ pub fn run(args: Vec<String>) {
+                 }
+                 #[cfg(target_feature = "avx512vnni")]
+                 {
+-                    let mut engine = dx12::Engine::new(&decoder.w, &dx_mode);
+-                    if let Some(limits) = calibrated {
+-                        let hot = engine.hot.as_mut().expect("calibrated LRU requires GPU hot experts");
+-                        assert!(hot.limits.is_none());
+-                        hot.limits = Some(limits);
+-                        eprintln!("q8_lru_slots={} min={} max={}", cap * 40,
+-                                  limits.iter().min().unwrap(), limits.iter().max().unwrap());
+-                    }
+-                    decoder.dx = Some(engine);
++                    decoder.dx = Some(dx12::Engine::new(&decoder.w, &dx_mode));
+                 }
+             }
+             if waves {
+diff --git a/aios-inference-lab/src/host/qwen4/model.rs b/aios-inference-lab/src/host/qwen4/model.rs
+index 912d012..688b325 100644
+--- a/aios-inference-lab/src/host/qwen4/model.rs
++++ b/aios-inference-lab/src/host/qwen4/model.rs
+@@ -459,7 +459,6 @@ pub struct Stats {
+     pub(super) skip_prompt_undo: bool,
+     pub(super) swap: Option<SwapStats>,
+     pub(super) together: Option<bool>,
+-    pub(super) projection_limit: Option<usize>,
+     pub(super) joint_shared: usize,
+     pub(super) joint_shared_ms: f64,
+     pub(super) cold_first: bool,
+@@ -600,8 +599,6 @@ pub(super) struct SwapStats {
+ }
+ 
+ struct Layer<'a> {
+-    // Bound CPU projection partitions only. Expert scheduling keeps the full pool.
+-    projection_limit: usize,
+     #[cfg(target_feature = "avx512vnni")]
+     dx: Option<&'a mut super::dx12::Engine>,
+     w: &'a Weights,
+@@ -611,7 +608,7 @@ struct Layer<'a> {
+ impl Layer<'_> {
+     fn mv(&mut self, k: &str, x: &[f32]) -> V {
+         let w = &self.w.matrices[&format!("{}{k}.weight", self.prefix)];
+-        q8::mv_post_limited(self.pool, w, x, self.projection_limit, |_, _| {})
++        q8::mv(self.pool, w, x)
+     }
+     fn vector(&self, k: &str) -> &[f32] {
+         &self.w.vectors[&format!("{}{k}", self.prefix)]
+@@ -628,8 +625,7 @@ impl Layer<'_> {
+             return std::array::from_fn(|i| self.mv(k, &x[i]));
+         }
+         let w = &self.w.matrices[&format!("{}{k}.weight", self.prefix)];
+-        q8::batch_post_limited(self.pool, w, x.each_ref().map(Vec::as_slice),
+-                               self.projection_limit, |_, _, _| {})
++        q8::batch_post(self.pool, w, x.each_ref().map(Vec::as_slice), |_, _, _| {})
+     }
+     fn fused<const N: usize, const M: usize>(&mut self, ks: [&str; M], x: &[V; N]) -> [[V; N]; M] {
+         #[cfg(target_feature = "avx512vnni")]
+@@ -645,15 +641,15 @@ impl Layer<'_> {
+             let input = x.each_ref().map(Vec::as_slice);
+             let z = if M == 4 { Some(ws[1]) } else { None };
+             let (first, side) = engine.trunk(&name, ws[0], z, x, |skip| match M {
+-                3 => Vec::from(q8::batch_fused(self.pool, [ws[1], ws[2]], input, false, self.projection_limit)),
+-                4 => Vec::from(q8::batch_fused(self.pool, [&ws[1][skip..], ws[2], ws[3]], input, false, self.projection_limit)),
++                3 => Vec::from(q8::batch_fused(self.pool, [ws[1], ws[2]], input, false)),
++                4 => Vec::from(q8::batch_fused(self.pool, [&ws[1][skip..], ws[2], ws[3]], input, false)),
+                 _ => unreachable!(),
+             });
+             let mut result = std::iter::once(first).chain(side);
+             return std::array::from_fn(|_| result.next().unwrap());
+         }
+         q8::batch_fused(self.pool, ws, x.each_ref().map(Vec::as_slice),
+-                        ks[0] == "linear_attn.in_proj_qkv", self.projection_limit)
++                        ks[0] == "linear_attn.in_proj_qkv")
+     }
+     fn mix<const N: usize>(&mut self, k: &str, x: &[V; N], inject: bool) -> ([V; N], [V; N]) {
+         let scale = self.vector(&format!("{k}.hc_norm.weight"));
+@@ -682,12 +678,10 @@ impl Layer<'_> {
+         };
+         let gates: [V; N] = if N == 1 {
+             std::array::from_fn(|i| {
+-                q8::mv_post_limited(self.pool, w, &a[i], self.projection_limit,
+-                                    |base, part| post(i, base, part))
++                q8::mv_post(self.pool, w, &a[i], |base, part| post(i, base, part))
+             })
+         } else {
+-            q8::batch_post_limited(self.pool, w, a.each_ref().map(Vec::as_slice),
+-                                   self.projection_limit, post)
++            q8::batch_post(self.pool, w, a.each_ref().map(Vec::as_slice), post)
+         };
+         let mixed = gates.map(|gate| {
+             let mut y = vec![0.; 2048];
+@@ -1499,7 +1493,6 @@ impl Decoder {
+                 t.begin(i, N);
+             }
+             let mut layer = Layer {
+-                projection_limit: stats.projection_limit.unwrap_or(usize::MAX),
+                 w: &self.w,
+                 pool: &mut self.pool,
+                 #[cfg(target_feature = "avx512vnni")]
+@@ -1747,7 +1740,6 @@ impl Decoder {
+         }
+         let start = Instant::now();
+         let mut last = Layer {
+-            projection_limit: stats.projection_limit.unwrap_or(usize::MAX),
+             w: &self.w,
+             pool: &mut self.pool,
+             #[cfg(target_feature = "avx512vnni")]
+@@ -1791,7 +1783,6 @@ impl Decoder {
+         stats: &mut Stats,
+     ) -> Option<(usize, f32, V)> {
+         let mut layer = Layer {
+-            projection_limit: usize::MAX,
+             w: &self.w,
+             pool: &mut self.pool,
+             #[cfg(target_feature = "avx512vnni")]
+diff --git a/aios-inference-lab/src/host/qwen4/waves.rs b/aios-inference-lab/src/host/qwen4/waves.rs
+index f7de984..2ddbc4c 100644
+--- a/aios-inference-lab/src/host/qwen4/waves.rs
++++ b/aios-inference-lab/src/host/qwen4/waves.rs
+@@ -8,7 +8,6 @@ use super::{
+ mod joint;
+ mod policy;
+ mod tail;
+-pub(super) use tail::tail_threads;
+ fn enabled(name: &str) -> bool {
+     match std::env::var(name).as_deref() {
+         Ok("1") => true,
+diff --git a/aios-inference-lab/src/host/qwen4/waves/joint.rs b/aios-inference-lab/src/host/qwen4/waves/joint.rs
+index 422d0d7..66c7d4f 100644
+--- a/aios-inference-lab/src/host/qwen4/waves/joint.rs
++++ b/aios-inference-lab/src/host/qwen4/waves/joint.rs
+@@ -1,6 +1,34 @@
+ use super::super::model::{Cache, Undo, SwapStats};
+ use super::*;
+ 
++// Select once at admission, never when a larger wave shrinks. See 0101.
++// Two lanes lost throughput. Four lanes lost first-token latency in the
++// combined mode. A four-lane swap alone was not implicated.
++fn wave_options(width: usize, together: Option<bool>, swap: Option<bool>)
++    -> (Option<bool>, Option<bool>)
++{
++    if width == 2 || (width == 4 && together.is_some()) {
++        (None, None)
++    } else {
++        (together, swap)
++    }
++}
++
++#[test]
++fn strip_regressed_wave_options_including_verify() {
++    for on in [Some(true), Some(false)] {
++        for width in [1, 8] {
++            assert_eq!(wave_options(width, on, on), (on, on));
++        }
++        for width in [2, 4] {
++            assert_eq!(wave_options(width, on, on), (None, None));
++        }
++        assert_eq!(wave_options(2, None, on), (None, None));
++        assert_eq!(wave_options(4, None, on), (None, on));
++        assert_eq!(wave_options(2, None, None), (None, None));
++    }
++}
++
+ type Predictions = (Vec<usize>, Vec<Vec<f32>>);
+ // One controller per single-lane wave. Measure rollback and replay as part
+ // of the cost paid per committed token. The first proposal stays enabled.
+@@ -140,17 +168,17 @@ pub(super) fn execute(
+         Ok("verify") => Some(true),
+         _ => None,
+     };
+-    let auto = std::env::var("AIOS_LAB_Q8_TOGETHER").as_deref() == Ok("auto");
+-    let policy = tail::Policy {
+-        initial: lanes.len(),
+-        auto,
+-        shared: if auto { Some(false) } else { opt("AIOS_LAB_Q8_TOGETHER") },
+-        limit: tail::tail_threads().filter(|&n| n < d.pool.threads()),
+-    };
++    let together = opt("AIOS_LAB_Q8_TOGETHER");
++    let swap = opt("AIOS_LAB_Q8_SWAP");
++    let selected = wave_options(lanes.len(), together, swap);
++    if selected != (together, swap) {
++        eprintln!("q8_stripped={wave} lanes={} together=off swap=off reason=0101", lanes.len());
++    }
++    s.together = selected.0;
+     let trace = super::enabled("AIOS_LAB_Q8_STEP_STATS");
+     let init_ms = if trace { start.elapsed().as_secs_f64() * 1000. } else { 0. };
+     let mut steps = Vec::new();
+-    s.swap = opt("AIOS_LAB_Q8_SWAP").map(|verify| SwapStats { verify, saves: 0 });
++    s.swap = selected.1.map(|verify| SwapStats { verify, saves: 0 });
+     let order = std::env::var("AIOS_LAB_COLD_FIRST").unwrap_or_else(|_| "0".into());
+     assert!(matches!(order.as_str(), "0" | "1"), "AIOS_LAB_COLD_FIRST must be 0 or 1");
+     s.cold_first = order == "1";
+@@ -382,9 +410,6 @@ pub(super) fn execute(
+         }
+         s.draft_ms += t.elapsed().as_secs_f64() * 1000.;
+         s.attempted += extra.len();
+-        let plan = policy.plan(s.after_first, n, n + extra.len());
+-        s.together = plan.shared;
+-        s.projection_limit = plan.limit;
+         let target_start = probe.then(Instant::now);
+         let (tokens, mut h) = forward(d, &mut active, &extra, true, &mut s, &mut undo);
+         let target_end = probe.then(Instant::now);
+@@ -458,7 +483,7 @@ pub(super) fn execute(
+         }
+         s.accepted += accepted;
+         if trace {
+-            steps.push((plan, tail::Sample::capture(&s)));
++            steps.push(tail::Sample::capture(&s));
+         }
+         if dt.is_empty() {
+             first = now;
+@@ -509,15 +534,15 @@ pub(super) fn execute(
+         println!("state_swap={wave} saves={} verify={}", swap.saves, swap.verify);
+     }
+     if trace {
+-        println!("wave_init={wave} init_ms={init_ms:.6} auto_shared={auto}");
++        println!("wave_init={wave} init_ms={init_ms:.6} auto_shared=false");
+         let zero = tail::Sample::default();
+         let mut prev = &zero;
+-        for (step, (plan, sample)) in steps.iter().enumerate() {
+-            sample.report(prev, wave, step, *plan);
++        for (step, sample) in steps.iter().enumerate() {
++            sample.report(prev, wave, step, s.together.is_some());
+             prev = sample;
+         }
+     }
+-    if let Some(verify) = policy.shared {
++    if let Some(verify) = s.together {
+         println!("shared_cpu={wave} batches={} joint_ms={:.6} verify={verify}",
+                  s.joint_shared, s.joint_shared_ms);
+     }
+diff --git a/aios-inference-lab/src/host/qwen4/waves/tail.rs b/aios-inference-lab/src/host/qwen4/waves/tail.rs
+index 03a5caa..2d54d84 100644
+--- a/aios-inference-lab/src/host/qwen4/waves/tail.rs
++++ b/aios-inference-lab/src/host/qwen4/waves/tail.rs
+@@ -1,44 +1,6 @@
+-//! Per-verification choices. No changes to the process environment, the draft,
+-//! the worker pool, or the cache when a second lane finishes.
++//! Optional per-step diagnostics. No scheduling decisions.
+ use super::Stats;
+ 
+-pub(in super::super) fn tail_threads() -> Option<usize> {
+-    let n = std::env::var("AIOS_LAB_Q8_TAIL_THREADS")
+-        .map(|s| {
+-            s.parse::<usize>()
+-                .expect("AIOS_LAB_Q8_TAIL_THREADS must be a nonnegative integer")
+-        })
+-        .unwrap_or(0);
+-    (n > 0).then_some(n)
+-}
+-
+-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+-pub(super) struct Plan {
+-    pub shared: Option<bool>,
+-    pub limit: Option<usize>,
+-}
+-
+-pub(super) struct Policy {
+-    pub initial: usize,
+-    pub auto: bool,
+-    pub shared: Option<bool>,
+-    pub limit: Option<usize>,
+-}
+-
+-impl Policy {
+-    pub fn plan(&self, decode: bool, active: usize, rows: usize) -> Plan {
+-        let narrow = decode && self.initial == 2 && active == 1 && matches!(rows, 1 | 2);
+-        Plan {
+-            shared: if narrow && self.auto {
+-                None
+-            } else {
+-                self.shared
+-            },
+-            limit: if narrow { self.limit } else { None },
+-        }
+-    }
+-}
+-
+ // Sample cumulative counters after each step. Step zero includes prefill.
+ // Keep formatting and stdout off the timed path.
+ #[derive(Default)]
+@@ -67,68 +29,15 @@ impl Sample {
+         }
+     }
+ 
+-    pub fn report(&self, prev: &Self, wave: usize, step: usize, plan: Plan) {
++    pub fn report(&self, prev: &Self, wave: usize, step: usize, together: bool) {
+         let [mix, input, output, save, rollback] =
+             std::array::from_fn(|i| self.ns[i] - if step > 1 { prev.ns[i] } else { 0 });
+         // The first five counters span both phases. Hit and cold restart at decode.
+         let [wait, hot, draft, moe, head, hit, cold] =
+             std::array::from_fn(|i| self.ms[i] - if step == 1 && i >= 5 { 0. } else { prev.ms[i] });
+         println!(
+-            "step_stats={wave} step={step} limit={} together={} batches={} mix_ns={mix} in_ns={input} out_ns={output} save_ns={save} rollback_ns={rollback} wait_ms={wait:.6} hot_ms={hot:.6} draft_ms={draft:.6} moe_ms={moe:.6} head_ms={head:.6} hit_ms={hit:.6} cold_ms={cold:.6}",
+-            plan.limit.unwrap_or(0),
+-            plan.shared.is_some(),
++            "step_stats={wave} step={step} limit=0 together={together} batches={} mix_ns={mix} in_ns={input} out_ns={output} save_ns={save} rollback_ns={rollback} wait_ms={wait:.6} hot_ms={hot:.6} draft_ms={draft:.6} moe_ms={moe:.6} head_ms={head:.6} hit_ms={hit:.6} cold_ms={cold:.6}",
+             self.shared - prev.shared
+         );
+     }
+ }
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-
+-    #[test]
+-    fn auto_applies_only_to_two_lane_narrow_decode() {
+-        for initial in [1, 2, 4, 8] {
+-            let policy = Policy {
+-                initial,
+-                auto: true,
+-                shared: Some(false),
+-                limit: Some(8),
+-            };
+-            let normal = Plan {
+-                shared: Some(false),
+-                limit: None,
+-            };
+-            assert_eq!(policy.plan(false, 1, 1), normal);
+-            assert_eq!(policy.plan(true, 2, 2), normal);
+-            assert_eq!(policy.plan(true, 1, 3), normal);
+-            for rows in [1, 2] {
+-                let expected = if initial == 2 {
+-                    Plan {
+-                        shared: None,
+-                        limit: Some(8),
+-                    }
+-                } else {
+-                    normal
+-                };
+-                assert_eq!(policy.plan(true, 1, rows), expected);
+-            }
+-            assert_eq!(policy.plan(true, 1, 4), normal);
+-        }
+-    }
+-
+-    #[test]
+-    fn manual_and_verify_keep_shared_policy_independent_of_limit() {
+-        for shared in [None, Some(true), Some(false)] {
+-            for limit in [None, Some(8)] {
+-                let p = Policy {
+-                    initial: 2,
+-                    auto: false,
+-                    shared,
+-                    limit,
+-                };
+-                assert_eq!(p.plan(true, 1, 2), Plan { shared, limit });
+-            }
+-        }
+-    }
+-}
+diff --git a/aios-inference-lab/src/host/q8.rs b/aios-inference-lab/src/host/q8.rs
+index c9937f0..459efa2 100644
+--- a/aios-inference-lab/src/host/q8.rs
++++ b/aios-inference-lab/src/host/q8.rs
+@@ -1297,16 +1297,6 @@ pub fn mv_post(
+     w: &[u8],
+     x: &[f32],
+     post: impl Fn(usize, &mut [f32]) + Sync,
+-) -> Vec<f32> {
+-    mv_post_limited(pool, w, x, usize::MAX, post)
+-}
+-
+-pub(super) fn mv_post_limited(
+-    pool: &mut Pool,
+-    w: &[u8],
+-    x: &[f32],
+-    limit: usize,
+-    post: impl Fn(usize, &mut [f32]) + Sync,
+ ) -> Vec<f32> {
+     assert!(!x.is_empty() && x.len() % 32 == 0);
+     let stride = x.len() / 32 * block_bytes();
+@@ -1319,7 +1309,7 @@ pub(super) fn mv_post_limited(
+     }
+     let mut out = vec![0.; count];
+     let _tune = super::adaptive::ProjectionTrial::begin(pool, w, x.len(), 1);
+-    let step = count.div_ceil(_tune.workers.min(limit));
++    let step = count.div_ceil(_tune.workers);
+     let n_parts = count.div_ceil(step);
+     let base_ptr = SendMutPtr(out.as_mut_ptr());
+     #[cfg(target_feature = "avx512vnni")]
+@@ -1492,16 +1482,6 @@ pub fn batch_post<const N: usize>(
+     w: &[u8],
+     x: [&[f32]; N],
+     post: impl Fn(usize, usize, &mut [f32]) + Sync,
+-) -> [Vec<f32>; N] {
+-    batch_post_limited(pool, w, x, usize::MAX, post)
+-}
+-
+-pub(super) fn batch_post_limited<const N: usize>(
+-    pool: &mut Pool,
+-    w: &[u8],
+-    x: [&[f32]; N],
+-    limit: usize,
+-    post: impl Fn(usize, usize, &mut [f32]) + Sync,
+ ) -> [Vec<f32>; N] {
+     assert!(
+         is_x86_feature_detected!("avx2")
+@@ -1522,7 +1502,7 @@ pub(super) fn batch_post_limited<const N: usize>(
+     }
+     let mut out: [Vec<f32>; N] = std::array::from_fn(|_| vec![0.; count]);
+     let tune = super::adaptive::ProjectionTrial::begin(pool, w, x[0].len(), N);
+-    let step = count.div_ceil(tune.workers.min(limit));
++    let step = count.div_ceil(tune.workers);
+     let n_parts = count.div_ceil(step);
+     let ptrs: [SendMutPtr; N] = std::array::from_fn(|t| SendMutPtr(out[t].as_mut_ptr()));
+     #[cfg(target_feature = "avx512vnni")]
+@@ -1626,7 +1606,6 @@ pub fn batch_fused<const N: usize, const M: usize>(
+     ws: [&[u8]; M],
+     x: [&[f32]; N],
+     linear_input: bool,
+-    limit: usize,
+ ) -> [[Vec<f32>; N]; M] {
+     assert!(N > 0 && M > 0 && x.iter().all(|v| v.len() == x[0].len()));
+     assert!(!x[0].is_empty() && x[0].len() % 32 == 0);
+@@ -1638,7 +1617,7 @@ pub fn batch_fused<const N: usize, const M: usize>(
+     let total: usize = counts.iter().sum();
+     let mut outs: [[Vec<f32>; N]; M] =
+         std::array::from_fn(|m| std::array::from_fn(|_| vec![0.; counts[m]]));
+-    let workers = pool.threads().min(limit).min(total.max(1));
++    let workers = pool.threads().min(total.max(1));
+     let step = total.div_ceil(workers);
+     let n_parts = total.div_ceil(step);
+     let ptrs: [[SendMutPtr; N]; M] =

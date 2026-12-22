@@ -1,0 +1,70 @@
+CPU base dc990507d0295199b2dd830111246038c8ab6856 lab modules 27 shared modules 36
+**********************************************************************
+** Visual Studio 2022 Developer Command Prompt v17.14.45
+** Copyright (c) 2025 Microsoft Corporation
+**********************************************************************
+[vcvarsall.bat] Environment initialized for: 'x64'
+backend.cpp
+  正在创建库 output\aios-lab\aios_dx12.lib 和对象 output\aios-lab\aios_dx12.exp
+   Compiling aios-inference-lab v0.1.0 (D:\ai\aios\aios-inference-lab)
+error[E0382]: borrow of moved value: `legacy`
+   --> ..\output\35-lab-src\src\host\qwen4\mod.rs:426:75
+    |
+316 |             let legacy = std::env::var_os("AIOS_LAB_IQ3_37");
+    |                 ------ move occurs because `legacy` has type `Option<OsString>`, which does not implement the `Copy` trait
+...
+389 |                 let dir = legacy.unwrap_or_else(|| std::env::var_os("AIOS_LAB_GSQ_DIR").unwrap_or_else(||"models".into()));
+    |                                  ----------------------------------------------------------------------------------------- `legacy` moved due to this method call
+...
+426 |             let calibrated = std::env::var_os("AIOS_LAB_Q8_LRU_PLAN").map(|path| {
+    |                                                                           ^^^^^^ value borrowed here after move
+427 |                 assert!(joint_waves && !force_q4 && residual.is_none() && dx_mode == "head"
+428 |                     && legacy.is_none() && layers.is_none() && decoder.allocation.is_none()
+    |                        ------ borrow occurs due to use in closure
+    |
+note: `std::option::Option::<T>::unwrap_or_else` takes ownership of the receiver `self`, which moves `legacy`
+   --> /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\option.rs:1061:35
+help: consider calling `.as_ref()` to borrow the value's contents
+    |
+389 |                 let dir = legacy.as_ref().unwrap_or_else(|| std::env::var_os("AIOS_LAB_GSQ_DIR").unwrap_or_else(||"models".into()));
+    |                                 +++++++++
+help: consider calling `.as_mut()` to mutably borrow the value's contents
+    |
+389 |                 let dir = legacy.as_mut().unwrap_or_else(|| std::env::var_os("AIOS_LAB_GSQ_DIR").unwrap_or_else(||"models".into()));
+    |                                 +++++++++
+help: you can `clone` the value and consume it, but this might not be your desired behavior
+    |
+389 |                 let dir = legacy.clone().unwrap_or_else(|| std::env::var_os("AIOS_LAB_GSQ_DIR").unwrap_or_else(||"models".into()));
+    |                                 ++++++++
+
+error[E0382]: borrow of moved value: `layers`
+   --> ..\output\35-lab-src\src\host\qwen4\mod.rs:426:75
+    |
+317 |             let layers = std::env::var_os("AIOS_LAB_GSQ_LAYERS");
+    |                 ------ move occurs because `layers` has type `Option<OsString>`, which does not implement the `Copy` trait
+...
+390 |                 let ids = layers.unwrap_or_else(||"37".into());
+    |                                  ----------------------------- `layers` moved due to this method call
+...
+426 |             let calibrated = std::env::var_os("AIOS_LAB_Q8_LRU_PLAN").map(|path| {
+    |                                                                           ^^^^^^ value borrowed here after move
+427 |                 assert!(joint_waves && !force_q4 && residual.is_none() && dx_mode == "head"
+428 |                     && legacy.is_none() && layers.is_none() && decoder.allocation.is_none()
+    |                                            ------ borrow occurs due to use in closure
+    |
+help: consider calling `.as_ref()` to borrow the value's contents
+    |
+390 |                 let ids = layers.as_ref().unwrap_or_else(||"37".into());
+    |                                 +++++++++
+help: consider calling `.as_mut()` to mutably borrow the value's contents
+    |
+390 |                 let ids = layers.as_mut().unwrap_or_else(||"37".into());
+    |                                 +++++++++
+help: you can `clone` the value and consume it, but this might not be your desired behavior
+    |
+390 |                 let ids = layers.clone().unwrap_or_else(||"37".into());
+    |                                 ++++++++
+
+For more information about this error, try `rustc --explain E0382`.
+error: could not compile `aios-inference-lab` (lib) due to 2 previous errors
+Qwen4 DX12 build failed. Check Visual Studio x64 C++ Build Tools, Windows SDK with dxc, and Rust. 

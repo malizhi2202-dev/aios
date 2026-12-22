@@ -10,6 +10,8 @@ type V = Vec<f32>;
 mod schedule;
 mod history;
 mod top;
+#[cfg(feature = "dflash-probe")]
+mod draft_probe;
 use top::top_id;
 fn dot(x: &[f32], y: &[f32]) -> f32 {
     #[cfg(target_feature = "avx512f")]
@@ -451,11 +453,20 @@ pub struct Stats {
     pub(super) ple_parts: Option<Box<[PleParts; 2]>>,
     pub(super) core: Option<Box<[CoreParts; 2]>>,
     pub(super) skip_prompt_undo: bool,
+    pub(super) swap: Option<SwapStats>,
+    pub(super) together: Option<bool>,
+    pub(super) joint_shared: usize,
+    pub(super) joint_shared_ms: f64,
     pub(super) cold_first: bool,
     pub(super) reuse_rows: bool,
     pub(super) reused_cpu: usize,
     pub(super) reused_gpu: usize,
     pub(super) pair_hits: bool,
+    pub(super) quad_hits: bool,
+    pub(super) check_quad: bool,
+    pub(super) quad_vectors: usize,
+    pub(super) draft_prefetch: bool,
+    pub(super) draft_probes: usize,
     pub(super) verify_hits: bool,
     pub(super) moe_parts: Option<[MoeParts; 2]>,
     pub(super) cold_rows: bool,
@@ -577,6 +588,12 @@ impl Shared<'_> {
         }
     }
 }
+#[derive(Default)]
+pub(super) struct SwapStats {
+    pub verify: bool,
+    pub saves: usize,
+}
+
 struct Layer<'a> {
     #[cfg(target_feature = "avx512vnni")]
     dx: Option<&'a mut super::dx12::Engine>,
@@ -612,6 +629,21 @@ impl Layer<'_> {
             return ks.map(|k| self.batch(k, x));
         }
         let ws = ks.map(|k| self.w.matrices[&format!("{}{k}.weight", self.prefix)].as_slice());
+        #[cfg(target_feature = "avx512vnni")]
+        if matches!(ks[0], "self_attn.q_proj" | "linear_attn.in_proj_qkv")
+            && let Some(engine) = self.dx.as_mut().filter(|d| d.dense)
+        {
+            let name = format!("{}{}.weight", self.prefix, ks[0]);
+            let input = x.each_ref().map(Vec::as_slice);
+            let z = if M == 4 { Some(ws[1]) } else { None };
+            let (first, side) = engine.trunk(&name, ws[0], z, x, |skip| match M {
+                3 => Vec::from(q8::batch_fused(self.pool, [ws[1], ws[2]], input, false)),
+                4 => Vec::from(q8::batch_fused(self.pool, [&ws[1][skip..], ws[2], ws[3]], input, false)),
+                _ => unreachable!(),
+            });
+            let mut result = std::iter::once(first).chain(side);
+            return std::array::from_fn(|_| result.next().unwrap());
+        }
         q8::batch_fused(self.pool, ws, x.each_ref().map(Vec::as_slice),
                         ks[0] == "linear_attn.in_proj_qkv")
     }
@@ -697,7 +729,7 @@ impl Layer<'_> {
         }
     }
     fn delta(&mut self, st: &mut State, raw: V, z: &[f32], a: &[f32], b: &[f32],
-             clock: Option<&mut CoreParts>) -> V {
+             previous: Option<&[f32]>, clock: Option<&mut CoreParts>) -> V {
         let mut qkv = conv(
             &mut st.conv,
             raw,
@@ -715,6 +747,7 @@ impl Layer<'_> {
             }
         }
         st.rec.resize(32 * 128 * 128, 0.);
+        if let Some(old) = previous { assert_eq!(old.len(), st.rec.len()); }
         let mut out = vec![0.; 4096];
         let n_threads = self.pool.threads().min(32);
         let chunk = 32usize.div_ceil(n_threads);
@@ -739,6 +772,7 @@ impl Layer<'_> {
             let h1 = (h0 + chunk).min(32);
             for i in h0..h1 {
                 let state = unsafe { rec_ptr.slice(i * 128 * 128, 128 * 128) };
+                let old = previous.map(|v| &v[i * 128 * 128..(i+1) * 128 * 128]);
                 let y = unsafe { out_ptr.slice(i * 128, 128) };
                 let start = (i / 2) * 128;
                 let q = &qkv[start..start + 128];
@@ -752,11 +786,13 @@ impl Layer<'_> {
                     use std::arch::x86_64::*;
                     let vdec = _mm512_set1_ps(decay);
                     let mut dvec = [_mm512_setzero_ps(); 8];
-                    for (row, &ki) in state.chunks_exact_mut(128).zip(k) {
+                    for (r, (row, &ki)) in state.chunks_exact_mut(128).zip(k).enumerate() {
                         let vk = _mm512_set1_ps(ki);
                         let ptr = row.as_mut_ptr();
+                        // The old state is owned by Undo for speculative rows.
+                        let src = old.map_or(ptr.cast_const(), |v| v.as_ptr().add(r * 128));
                         for c in 0..8 {
-                            let s = _mm512_mul_ps(_mm512_loadu_ps(ptr.add(c * 16)), vdec);
+                            let s = _mm512_mul_ps(_mm512_loadu_ps(src.add(c * 16)), vdec);
                             _mm512_storeu_ps(ptr.add(c * 16), s);
                             dvec[c] = _mm512_fmadd_ps(vk, s, dvec[c]);
                         }
@@ -789,9 +825,9 @@ impl Layer<'_> {
                 #[cfg(not(target_feature = "avx512f"))]
                 {
                     let mut delta = [0f32; 128];
-                    for (row, &ki) in state.chunks_exact_mut(128).zip(k) {
+                    for (r, (row, &ki)) in state.chunks_exact_mut(128).zip(k).enumerate() {
                         for j in 0..128 {
-                            row[j] *= decay;
+                            row[j] = old.map_or(row[j], |v| v[r * 128 + j]) * decay;
                             delta[j] += ki * row[j]
                         }
                     }
@@ -821,6 +857,7 @@ impl Layer<'_> {
         x: &[V; N],
         full: bool,
         mut undo: Option<&mut [Undo]>,
+        mut swap: Option<&mut SwapStats>,
         mut clock: Option<&mut CoreParts>,
     ) -> [V; N] {
         if full {
@@ -873,24 +910,31 @@ impl Layer<'_> {
                 } else {
                     &mut *others[owners[i] - 1]
                 };
+                let mut previous = None;
+                let mut reference = None;
                 if i >= base
                     && let Some(saves) = undo.as_deref_mut()
                 {
                     let tu = prof_enabled().then(Instant::now);
                     let save = &mut saves[i - base];
                     save.rec.resize(state.rec.len(), 0.);
-                    let size = state.rec.len().div_ceil(self.pool.threads());
-                    let parts: Vec<_> = save
-                        .rec
-                        .chunks_mut(size)
-                        .zip(state.rec.chunks(size))
-                        .map(std::sync::Mutex::new)
-                        .collect();
-                    self.pool.scope(parts.len(), |tid, _| {
-                        let mut part = parts[tid].lock().unwrap();
-                        let (dst, src) = &mut *part;
-                        dst.copy_from_slice(src);
-                    });
+                    if let Some(mode) = swap.as_deref_mut() {
+                        if mode.verify { reference = Some(state.clone()); }
+                        std::mem::swap(&mut save.rec, &mut state.rec);
+                        previous = Some(save.rec.as_slice());
+                        mode.saves += 1;
+                    } else {
+                        let size = state.rec.len().div_ceil(self.pool.threads());
+                        let parts: Vec<_> = save.rec.chunks_mut(size)
+                            .zip(state.rec.chunks(size))
+                            .map(std::sync::Mutex::new)
+                            .collect();
+                        self.pool.scope(parts.len(), |tid, _| {
+                            let mut part = parts[tid].lock().unwrap();
+                            let (dst, src) = &mut *part;
+                            dst.copy_from_slice(src);
+                        });
+                    }
                     save.conv.clone_from(&state.conv);
                     prof_add(&PROF.lin_undo, tu);
                     if let Some(t) = clock.as_deref_mut() {
@@ -899,8 +943,16 @@ impl Layer<'_> {
                     }
                 }
                 let td = prof_enabled().then(Instant::now);
-                let y = self.delta(state, raw.next().unwrap(), &z[i], &a[i], &b[i],
-                                   clock.as_deref_mut());
+                let input = raw.next().unwrap();
+                let expected = reference.as_mut().map(|s|
+                    self.delta(s, input.clone(), &z[i], &a[i], &b[i], None, None));
+                let y = self.delta(state, input, &z[i], &a[i], &b[i], previous, clock.as_deref_mut());
+                if let Some(expected) = expected {
+                    let original = reference.unwrap();
+                    assert!(original.rec.iter().chain(&expected).map(|v| v.to_bits())
+                        .eq(state.rec.iter().chain(&y).map(|v| v.to_bits())), "swapped state mismatch");
+                    assert_eq!(original.conv, state.conv);
+                }
                 if let Some(t) = clock.as_deref_mut() {
                     t.state += t.lap();
                 }
@@ -935,6 +987,11 @@ impl Layer<'_> {
             .collect();
         st.kv
             .push((Vector::pack(k, st.precision), Vector::pack(v, st.precision)));
+        // A teacher-forced MTP replay only appends history. The query, its
+        // attention result and the output projection have no state effects.
+        if q.is_empty() {
+            return Vec::new();
+        }
         #[cfg(target_feature = "avx512f")]
         if st.kv.direct {
             let mut output = vec![0.; 4096];
@@ -1269,6 +1326,9 @@ fn inject(x: &mut [f32], y: &[f32], g: &[f32]) {
 }
 
 pub struct Decoder {
+    pub(super) mtp_batch: Option<bool>,
+    pub(super) mtp_calls: usize,
+    pub(super) mtp_kv: usize,
     #[cfg(target_feature = "avx512vnni")]
     pub(super) dx: Option<super::dx12::Engine>,
     pub depth: usize,
@@ -1396,6 +1456,12 @@ impl Decoder {
                 }
             }
         }
+        #[cfg(target_feature = "avx512vnni")]
+        if let Some(caps) = self.dx.as_mut().and_then(|d|d.hot.as_mut()).and_then(|h|h.rebalance()) {
+            for (cache,cap) in self.caches.iter_mut().zip(caps) {
+                while cache.lru.len()>cap { self.readers.spare.push(cache.lru.pop_back().unwrap()); }
+            }
+        }
         if prof_enabled() && predict {
             PROF.calls.fetch_add(1, AOrd::Relaxed);
         }
@@ -1409,6 +1475,8 @@ impl Decoder {
             _ => panic!("AIOS_LAB_Q8_LOOKAHEAD expects 0, 1 or 2"),
         });
         let mut x = ids.map(|s| self.w.embedding(*s.last().unwrap()).repeat(4));
+        #[cfg(feature = "dflash-probe")]
+        let mut probe = draft_probe::Capture::first::<N>(stats.joint && !predict && others.is_empty());
         let phase = stats.after_first as usize;
         if let Some(parts) = &mut stats.core {
             parts[phase].calls += 1;
@@ -1457,19 +1525,30 @@ impl Decoder {
                 && self.w.experts[i][0].guided.is_none();
             // Scores computed before attention only schedule reads. The actual
             // router runs again after attention for each position.
-            let joint_read = stats.joint && lookahead > 0 && N <= 5
+            let draft_read = stats.joint && stats.draft_prefetch && stats.after_first
+                && primary == 1 && (2..=5).contains(&N);
+            let joint_read = stats.joint && (lookahead > 0 || draft_read) && N <= 5
+                && self.w.iq3[i].is_none()
                 && q8::weight_format() == q8::WeightFormat::Q8
                 && self.w.experts[i][0].residual.is_none()
                 && self.w.experts[i][0].guided.is_none();
             if !use_mmap && (!stats.joint || joint_read) && predict && i > 1 && self.cap >= 8 {
                 let before = Instant::now();
+                let source = usize::from(draft_read);
                 let (input, _) =
-                    layer.mix("mlp_hyper_connection", std::array::from_ref(&x[0]), false);
+                    layer.mix("mlp_hyper_connection", std::array::from_ref(&x[source]), false);
                 let scores = layer.mv("mlp.gate", &input[0]);
                 let g = &mut guesses[0];
                 g.extend(0..256);
                 g.select_nth_unstable_by(8, |&a, &b| scores[b].total_cmp(&scores[a]));
                 g.truncate(8);
+                // The first speculative row belongs to the same lane. Only risk a
+                // read for its top two absolute ranks, even if both are resident.
+                if draft_read {
+                    stats.draft_probes += 1;
+                    g.sort_unstable_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+                    g.truncate(2);
+                }
                 g.retain(|id| !self.caches[i].lru.iter().any(|e| e.id == *id));
                 // A GPU-resident hit never needs a disk lane. Filter before
                 // ranking so the limited lookahead is spent on cold experts.
@@ -1478,7 +1557,7 @@ impl Decoder {
                     g.retain(|&id| !hot.contains(i, id));
                 }
                 g.sort_unstable_by(|&a, &b| scores[b].total_cmp(&scores[a]));
-                g.truncate(if stats.joint { lookahead } else { 2 });
+                g.truncate(if draft_read { 1 } else if stats.joint { lookahead } else { 2 });
                 stats.predict_ms += before.elapsed().as_secs_f64() * 1000.;
                 let now = Instant::now();
                 for (j, g) in guesses.iter().enumerate() {
@@ -1496,6 +1575,10 @@ impl Decoder {
             }
             let tm1 = prof_enabled().then(Instant::now);
             let (a, g) = layer.mix("attn_hyper_connection", &x, true);
+            #[cfg(feature = "dflash-probe")]
+            if let Some(probe) = probe.as_mut() {
+                probe.record(i, &a);
+            }
             prof_add(&PROF.mix, tm1);
             if let Some(t) = clock.as_deref_mut() {
                 t.mix_att += t.lap();
@@ -1507,6 +1590,7 @@ impl Decoder {
                 &a,
                 i % 4 == 3,
                 undo.as_deref_mut().map(|v| v[i].as_mut_slice()),
+                if stats.after_first { stats.swap.as_mut() } else { None },
                 clock.as_deref_mut(),
             );
             for j in 0..N {
@@ -1709,14 +1793,38 @@ impl Decoder {
         let e = layer.mv("fc_embedding", &emb);
         let h = norm(hidden, layer.vector("pre_fc_norm_hidden.weight"), 8192);
         let mut x = Vec::with_capacity(8192);
-        for row in h.chunks_exact(2048) {
-            let z = layer.mv("fc_hidden", row);
-            x.extend(z.iter().zip(&e).map(|(&v, &r)| v + r));
+        if let Some(verify) = self.mtp_batch {
+            self.mtp_calls += 1;
+            let rows: [&[f32]; 4] = std::array::from_fn(|i| &h[i*2048..(i+1)*2048]);
+            let z = q8::batch_post(layer.pool, &self.w.matrices["mtp.fc_hidden.weight"], rows, |_,_,_| {});
+            for (input, output) in rows.into_iter().zip(z) {
+                if verify {
+                    assert_eq!(output, layer.mv("fc_hidden", input));
+                }
+                x.extend(output.iter().zip(&e).map(|(&v, &r)| v + r));
+            }
+        } else {
+            for row in h.chunks_exact(2048) {
+                let z = layer.mv("fc_hidden", row);
+                x.extend(z.iter().zip(&e).map(|(&v, &r)| v + r));
+            }
         }
         let mut x = [x];
         layer.prefix = "mtp.layers.0.".into();
         let (a, g) = layer.mix("attn_hyper_connection", &x, true);
-        let [y] = layer.attend(state, &mut [], &[0], &a, true, None, None);
+        if !score && let Some(verify) = self.mtp_batch {
+            let [[k], [v]] = layer.fused(["self_attn.k_proj", "self_attn.v_proj"], &a);
+            if verify {
+                let [_, [rk], [rv]] = layer.fused(
+                    ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], &a);
+                assert_eq!(k, rk);
+                assert_eq!(v, rv);
+            }
+            layer.attention(state, &[], &k, v);
+            self.mtp_kv += 1;
+            return None;
+        }
+        let [y] = layer.attend(state, &mut [], &[0], &a, true, None, None, None);
         if !score {
             return None;
         }

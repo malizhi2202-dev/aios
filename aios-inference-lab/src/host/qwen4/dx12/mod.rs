@@ -8,6 +8,9 @@ use super::{
 };
 use std::{collections::HashMap, ffi::c_void, os::windows::ffi::OsStrExt, time::Instant};
 mod hot;
+mod split;
+mod budget;
+mod gsq;
 pub(crate) mod head6;
 type CacheFn = unsafe extern "C" fn(Ptr, *const u8, usize) -> i32;
 type Ptr = *mut c_void;
@@ -31,9 +34,18 @@ type Run = unsafe extern "C" fn(
 ) -> i32;
 
 pub(super) struct Engine {
+    pub(super) gsq: Option<gsq::Gpu>,
     lib: Ptr,
     ctx: Ptr,
     run: Run,
+    chain: unsafe extern "C" fn(Ptr,i32,i32,*const u32,u32,*mut u32)->i32,
+    dense_start: unsafe extern "C" fn(Ptr,i32,*const u32,u32,u32)->i32,
+    dense_finish: unsafe extern "C" fn(Ptr,*mut u32,u32,u32)->i32,
+    split: split::Split,
+    pub(super) dense: bool,
+    overlap: bool,
+    dense_calls: usize,
+    dense_wait: f64,
     room: unsafe extern "C" fn(Ptr) -> usize,
     seal: unsafe extern "C" fn(Ptr),
     destroy: unsafe extern "C" fn(Ptr),
@@ -42,6 +54,7 @@ pub(super) struct Engine {
     full_q8: bool,
     pub(super) hot: Option<hot::Worker>,
     worker: bool,
+    compact: bool,
     stream: bool,
     layers: Vec<[i32; 2]>,
     verify: bool,
@@ -62,21 +75,32 @@ impl Engine {
         );
         let start = Instant::now();
         let (mut engine, cache) = Self::open(mode);
+        engine.dense = std::env::var("AIOS_LAB_Q8_DENSE").as_deref()==Ok("1");
+        engine.overlap = std::env::var("AIOS_LAB_Q8_ASYNC").as_deref()==Ok("1");
+        engine.split = split::Split::from_env();
+        assert!(!engine.split.enabled || (engine.full_q8 && engine.dense && engine.overlap));
         engine.gpu_draft = std::env::var("AIOS_LAB_Q8_DRAFT").as_deref() == Ok("1");
         assert!(!engine.gpu_draft || (engine.full_q8 && mode == "head"));
         let ctx = engine.ctx;
         let mut total = 0;
         for (k, bytes) in &w.matrices {
             let attention = k.contains(".self_attn.") || k.contains(".linear_attn.");
-            if k != "lm_head.weight" && !(mode != "head" && attention && bytes.len() >= 512 * 1024)
+            let trunk = engine.dense && k.starts_with("layers.") &&
+                (k.ends_with(".linear_attn.in_proj_qkv.weight") || k.ends_with(".self_attn.q_proj.weight"));
+            if !trunk && k != "lm_head.weight" && !(mode != "head" && attention && bytes.len() >= 512 * 1024)
             {
                 continue;
             }
-            let packed;
+            let mut packed;
             let bytes: &[u8] = if engine.full_q8 {
-                assert_eq!(k, "lm_head.weight");
-                assert_eq!(bytes.len(), 248320 * 64 * 34);
+                assert!(trunk || k=="lm_head.weight");
+                assert_eq!(bytes.len(), (if trunk {8192} else {248320}) * 64 * 34);
                 packed = transpose_q8(bytes, 64);
+                if engine.split.enabled && trunk && k.ends_with(".linear_attn.in_proj_qkv.weight") {
+                    let z = &w.matrices[&k.replace(".in_proj_qkv.", ".in_proj_z.")];
+                    assert_eq!(z.len(), 4096 * split::STRIDE);
+                    packed.extend_from_slice(&transpose_q8(&z[..split::ROWS * split::STRIDE],64));
+                }
                 &packed
             } else {
                 bytes
@@ -87,6 +111,7 @@ impl Engine {
             total += bytes.len();
         }
         assert!(engine.keys.contains_key("lm_head.weight"));
+        if engine.dense { assert_eq!(engine.keys.len(),41); }
         let count = std::env::var("AIOS_DX_EXPERT_LAYERS")
             .map_or(0, |s| s.parse::<usize>().expect("layer count"));
         assert!(
@@ -104,6 +129,10 @@ impl Engine {
                 total += bytes.len();
             }
             engine.layers.push(keys);
+        }
+        if std::env::var("AIOS_LAB_GSQ_GPU").as_deref()==Ok("1") {
+            assert!(engine.full_q8 && mode=="head" && w.iq3.iter().any(Option::is_some));
+            engine.gsq=Some(gsq::Gpu::upload(&engine,cache,w));
         }
         if engine.full_q8 {
             unsafe { (engine.seal)(engine.ctx) };
@@ -148,9 +177,15 @@ impl Engine {
         let ctx = unsafe { create() };
         assert!(!ctx.is_null(), "Direct3D 12 device initialization failed");
         let engine = Self {
+            gsq: None,
             lib,
             ctx,
             run: sym!("dx_run_v3", Run),
+            chain: sym!("dx_hot_chain",unsafe extern "C" fn(Ptr,i32,i32,*const u32,u32,*mut u32)->i32),
+            dense_start: sym!("dx_dense_rows_start",unsafe extern "C" fn(Ptr,i32,*const u32,u32,u32)->i32),
+            dense_finish: sym!("dx_dense_rows_finish",unsafe extern "C" fn(Ptr,*mut u32,u32,u32)->i32),
+            split: split::Split::default(),
+            dense:false, overlap:false, dense_calls:0, dense_wait:0.,
             room: sym!("dx_room", unsafe extern "C" fn(Ptr) -> usize),
             seal: sym!("dx_seal", unsafe extern "C" fn(Ptr)),
             destroy: sym!("dx_destroy", unsafe extern "C" fn(Ptr)),
@@ -159,6 +194,7 @@ impl Engine {
             full_q8: q8::weight_format() == q8::WeightFormat::Q8,
             hot: None,
             worker: mode == "worker",
+            compact: mode == "worker" && std::env::var("AIOS_LAB_Q8_COMPACT").as_deref() == Ok("1"),
             stream: mode == "gpu",
             layers: vec![],
             verify: std::env::var("AIOS_DX_VERIFY").as_deref() == Ok("1"),
@@ -171,6 +207,54 @@ impl Engine {
             checked: 0,
         };
         (engine, cache)
+    }
+    // The closure borrows only the CPU pool. The exclusive engine borrow
+    // prevents another submission until the readback fence is consumed.
+    pub(super) fn trunk<const N:usize>(&mut self,k:&str,w:&[u8],z:Option<&[u8]>,x:&[Vec<f32>;N],
+        cpu:impl FnOnce(usize)->Vec<[Vec<f32>;N]>)->([Vec<f32>;N],Vec<[Vec<f32>;N]>) {
+        assert!(self.dense && (1..=16).contains(&N) && x.iter().all(|r|r.len()==2048));
+        let timed = (self.split.enabled && z.is_some()).then(Instant::now);
+        let extra = if timed.is_some() && self.split.choose(N) { split::ROWS } else { 0 };
+        let rows = 8192 + extra;
+        let records=self.pack(x);
+        let mut out=vec![0u32;rows*N];
+        assert_eq!(unsafe{(self.dense_start)(self.ctx,self.keys[k],records.as_ptr(),N as u32,rows as u32)},0,"dense submit");
+        let mut task=Some(||cpu(extra * split::STRIDE));
+        let side=if self.overlap {Some(task.take().unwrap()())} else {None};
+        let start=Instant::now();
+        assert_eq!(unsafe{(self.dense_finish)(self.ctx,out.as_mut_ptr(),N as u32,rows as u32)},0,"dense finish");
+        self.dense_wait+=start.elapsed().as_secs_f64()*1e3;
+        self.dense_calls+=1;
+        self.calls+=1;
+        let mut side=side.unwrap_or_else(||task.take().unwrap()());
+        let first = std::array::from_fn(|i| {
+            let row = &out[i*rows..(i+1)*rows];
+            if extra != 0 {
+                let mut merged=Vec::with_capacity(4096);
+                merged.extend(row[8192..].iter().copied().map(f32::from_bits));
+                merged.extend_from_slice(&side[0][i]);
+                assert_eq!(merged.len(),4096);
+                side[0][i]=merged;
+            }
+            row[..8192].iter().copied().map(f32::from_bits).collect()
+        });
+        if let Some(t) = timed {
+            self.split.observe(N,extra!=0,t.elapsed().as_nanos() as f64);
+        }
+        if self.verify {
+            let reference=q8::local_batch(w,x.each_ref().map(Vec::as_slice));
+            for (a,b) in out.chunks_exact(rows).zip(reference){self.check(&a[..8192],&b,k);}
+            if let Some(z) = z.filter(|_| self.split.enabled) {
+                let expected=q8::local_batch(z,x.each_ref().map(Vec::as_slice));
+                for (got, reference) in side[0].iter().zip(expected) {
+                    assert_eq!(got.len(),reference.len());
+                    assert!(got.iter().zip(reference).all(|(a,b)|a.to_bits()==b.to_bits()),
+                        "DX12 Z projection mismatch {k} width {N} prefix {extra}");
+                    self.split.verified(got.len());
+                }
+            }
+        }
+        (first, side)
     }
     fn dispatch(
         &mut self,
@@ -222,7 +306,7 @@ impl Engine {
                 n as u32,
                 rows as u32,
                 blocks as u32,
-                reduce as u32 | ((self.full_q8 as u32) << 1),
+                reduce as u32 | ((self.full_q8 as u32) << 1) | ((self.compact as u32) << 2),
                 out.as_mut_ptr(),
             )
         };
@@ -408,6 +492,10 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         if !self.worker {
+            if self.split.enabled { self.split.report(); }
+            if self.dense {
+                eprintln!("dense_calls={} overlap={} dense_wait_ms={:.3}",self.dense_calls,self.overlap,self.dense_wait);
+            }
             if self.gpu_draft {
                 eprintln!(
                     "dx12_drafts={} draft_rows=40960 draft_checked={}",

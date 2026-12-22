@@ -1,0 +1,50 @@
+diff --git a/aios-inference-lab/src/host/qwen4/waves/joint.rs b/aios-inference-lab/src/host/qwen4/waves/joint.rs
+index 66c7d4f..39cd8b8 100644
+--- a/aios-inference-lab/src/host/qwen4/waves/joint.rs
++++ b/aios-inference-lab/src/host/qwen4/waves/joint.rs
+@@ -2,12 +2,14 @@ use super::super::model::{Cache, Undo, SwapStats};
+ use super::*;
+ 
+ // Select once at admission, never when a larger wave shrinks. See 0101.
+-// Two lanes lost throughput. Four lanes lost first-token latency in the
+-// combined mode. A four-lane swap alone was not implicated.
+-fn wave_options(width: usize, together: Option<bool>, swap: Option<bool>)
+-    -> (Option<bool>, Option<bool>)
+-{
+-    if width == 2 || (width == 4 && together.is_some()) {
++// Both optimizations only run after the first token. The four-lane
++// replay lost throughput with them blocked (0101-C4ISO).
++fn wave_options(
++    width: usize,
++    together: Option<bool>,
++    swap: Option<bool>,
++) -> (Option<bool>, Option<bool>) {
++    if width == 2 {
+         (None, None)
+     } else {
+         (together, swap)
+@@ -15,18 +17,17 @@ fn wave_options(width: usize, together: Option<bool>, swap: Option<bool>)
+ }
+ 
+ #[test]
+-fn strip_regressed_wave_options_including_verify() {
++fn strip_regressed_two_lane_options_including_verify() {
+     for on in [Some(true), Some(false)] {
+-        for width in [1, 8] {
++        for width in [1, 4, 8] {
+             assert_eq!(wave_options(width, on, on), (on, on));
++            assert_eq!(wave_options(width, None, on), (None, on));
++            assert_eq!(wave_options(width, None, None), (None, None));
+         }
+-        for width in [2, 4] {
+-            assert_eq!(wave_options(width, on, on), (None, None));
+-        }
++        assert_eq!(wave_options(2, on, on), (None, None));
+         assert_eq!(wave_options(2, None, on), (None, None));
+-        assert_eq!(wave_options(4, None, on), (None, on));
+-        assert_eq!(wave_options(2, None, None), (None, None));
+     }
++    assert_eq!(wave_options(2, None, None), (None, None));
+ }
+ 
+ type Predictions = (Vec<usize>, Vec<Vec<f32>>);

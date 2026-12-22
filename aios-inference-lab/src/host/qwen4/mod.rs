@@ -15,6 +15,7 @@ use std::{
 };
 pub mod channel;
 mod columns;
+mod iq3;
 #[cfg(target_feature = "avx512vnni")]
 pub(crate) mod dx12;
 pub mod expert;
@@ -26,6 +27,17 @@ use crate::host::q8;
 pub mod spec;
 mod waves;
 pub mod weights;
+// An additional Q8 slot means one 3.1875 MiB expert in every layer.
+// Keep the same 7 GiB reserve as explicit slot requests and cap expansion.
+fn auto_slots(cap: usize, budget: usize) -> usize {
+    cap.max((budget / 4 * 4).min(108))
+}
+#[test]
+fn automatic_slots_use_whole_groups_with_a_hard_ceiling() {
+    assert_eq!(auto_slots(96, 98), 96);
+    assert_eq!(auto_slots(96, 107), 104);
+    assert_eq!(auto_slots(96, 150), 108);
+}
 pub fn run(args: Vec<String>) {
     assert!(
         args.len() >= 4,
@@ -169,11 +181,15 @@ pub fn run(args: Vec<String>) {
                     std::env::var_os("AIOS_CPU_EXPERT_MIB").is_none(),
                     "set either a slot count or an expert memory limit"
                 );
-                let requested = request.parse::<usize>().expect("expert slots");
-                assert!((8..=144).contains(&requested));
                 let available = crate::host::working_set::memory_status().unwrap().available;
                 let budget = available.saturating_sub(7 << 30)
                     / (40 * (expert::GATE + expert::DOWN + 8192) as u64);
+                let requested = if request == "auto" {
+                    auto_slots(cap, budget as usize).min(budget as usize)
+                } else {
+                    request.parse::<usize>().expect("expert slots or auto")
+                };
+                assert!((8..=144).contains(&requested));
                 eprintln!(
                     "requested_slots={requested} available_mib={} slot_budget={budget}",
                     available >> 20
@@ -194,6 +210,14 @@ pub fn run(args: Vec<String>) {
                 .map_or(240, |v| v.parse::<u64>().expect("latency ms"));
             let rolling = std::env::var("AIOS_CPU_ROLLING").as_deref() != Ok("0");
             let mut decoder = model::Decoder {
+                mtp_batch: match std::env::var("AIOS_LAB_MTP_BATCH").as_deref() {
+                    Ok("0") | Err(_) => None,
+                    Ok("1") => Some(false),
+                    Ok("verify") => Some(true),
+                    _ => panic!("AIOS_LAB_MTP_BATCH expects 0, 1 or verify"),
+                },
+                mtp_calls: 0,
+                mtp_kv: 0,
                 #[cfg(target_feature = "avx512vnni")]
                 dx: None,
                 depth,
@@ -208,7 +232,11 @@ pub fn run(args: Vec<String>) {
                 draft_head: None,
                 w: weights::Weights::load(root, dest, &index),
                 pool: Pool::new(std::env::var("AIOS_Q4_THREADS").map_or(
-                    if force_q4 {
+                    if waves && !force_q4 && std::env::var_os("AIOS_LAB_HOT_PROFILE").is_some()
+                        && std::env::var_os("AIOS_LAB_GSQ_LAYERS").is_none()
+                        && std::env::var_os("AIOS_LAB_IQ3_37").is_none() {
+                        10
+                    } else if force_q4 {
                         if wave_width >= 8 {
                             16
                         } else if wave_width >= 4 {
@@ -255,6 +283,87 @@ pub fn run(args: Vec<String>) {
                 "AIOS_LAB_Q8_DX12"
             };
             let dx_mode = std::env::var(key).unwrap_or_else(|_| "off".into());
+            let legacy = std::env::var_os("AIOS_LAB_IQ3_37");
+            let layers = std::env::var_os("AIOS_LAB_GSQ_LAYERS");
+            let shared = std::env::var("AIOS_LAB_Q8_SHARED").as_deref() == Ok("1");
+            let enabled = |name: &str| match std::env::var(name).as_deref() {
+                Err(_) | Ok("0") => false,
+                Ok("1") => true,
+                Ok("verify") if name != "AIOS_LAB_Q8_COMPACT" => true,
+                _ => panic!("invalid {name}"),
+            };
+            let compact = enabled("AIOS_LAB_Q8_COMPACT");
+            let together = enabled("AIOS_LAB_Q8_TOGETHER");
+            let swap = enabled("AIOS_LAB_Q8_SWAP");
+            if compact || together {
+                assert!(std::env::var_os("AIOS_LAB_HOT_PROFILE").is_some()
+                    && std::env::var("AIOS_LAB_Q8_CHAIN").as_deref() != Ok("1"),
+                    "compact/together require DX12 hot experts without the chained shader");
+                assert!(!(together && shared), "CPU and GPU shared expert modes are exclusive");
+            }
+            if decoder.mtp_batch.is_some() || shared || compact || together || swap {
+                assert!(joint_waves && !force_q4 && residual.is_none() && dx_mode == "head"
+                    && legacy.is_none() && layers.is_none(), "requires full Q8 DX12 joint waves");
+            }
+            if shared {
+                assert!(std::env::var_os("AIOS_LAB_HOT_PROFILE").is_some()
+                    && std::env::var("AIOS_LAB_HOT_K").as_deref() == Ok("39")
+                    && std::env::var_os("AIOS_LAB_STAGE_CACHE").is_none()
+                    && ["AIOS_LAB_LAYER_SLOTS", "AIOS_LAB_Q8_GLOBAL", "AIOS_LAB_Q8_CHAIN"]
+                        .iter().all(|k| std::env::var(k).map_or(true, |v| v == "0")),
+                    "shared expert requires K39 without global, staged or chained experts");
+            }
+            let [chain, dense, overlap, global] = ["CHAIN","DENSE","ASYNC","GLOBAL"].map(|name|
+                std::env::var(format!("AIOS_LAB_Q8_{name}")).as_deref() == Ok("1"));
+            let split = std::env::var("AIOS_LAB_Q8_Z_SPLIT").unwrap_or_else(|_| "0".into());
+            assert!(matches!(split.as_str(), "0" | "1" | "auto"), "AIOS_LAB_Q8_Z_SPLIT expects 0, 1 or auto");
+            assert!(split == "0" || (dense && overlap), "Z split requires Q8 dense and async");
+            if chain || dense || overlap || global {
+                assert!(joint_waves && !force_q4 && residual.is_none() && dx_mode=="head"
+                    && legacy.is_none() && layers.is_none(), "Q8 experiments require full Q8 joint waves and DX12 head");
+                assert!(!overlap || dense, "Q8 async requires dense");
+                assert!(!(chain || global) || std::env::var_os("AIOS_LAB_HOT_PROFILE").is_some(),
+                    "Q8 chain/global require hot profile");
+                assert!(!global || (cap==96 && decoder.allocation.is_none()
+                    && std::env::var("AIOS_LAB_LAYER_SLOTS").as_deref()!=Ok("1")
+                    && std::env::var_os("AIOS_LAB_STAGE_CACHE").is_none()
+                    && std::env::var_os("AIOS_LAB_STAGE_TRACE").is_none()),
+                    "global plan requires 96 CPU slots and exclusive allocation");
+            }
+            let gpu = std::env::var("AIOS_LAB_GSQ_GPU").as_deref()==Ok("1");
+            assert!(gpu || std::env::var("AIOS_LAB_GSQ_CHAIN").as_deref()!=Ok("1"), "GSQ chain requires GPU");
+            assert!(!gpu || (dx_mode=="head" && (layers.is_some() || legacy.is_some())), "GSQ GPU requires GSQ layers and DX12 head");
+            assert!(gpu || std::env::var("AIOS_LAB_GSQ_VERIFY").as_deref()!=Ok("1"), "GSQ verification requires GPU");
+            assert!(legacy.is_none() || layers.is_none(), "use only one IQ3 configuration");
+            if ["AIOS_LAB_QUAD_HITS", "AIOS_LAB_DRAFT_PREFETCH", "AIOS_LAB_ADAPT_DEPTH"]
+                .iter().any(|k| std::env::var(k).is_ok_and(|v| v != "0"))
+            {
+                assert!(joint_waves && !force_q4 && residual.is_none() && dx_mode == "head"
+                    && legacy.is_none() && layers.is_none()
+                    && std::env::var_os("AIOS_LAB_HOT_PROFILE").is_some()
+                    && decoder.w.experts[37][0].mmap.is_none()
+                    && std::env::var_os("AIOS_LAB_STAGE_CACHE").is_none()
+                    && std::env::var_os("AIOS_LAB_STAGE_TRACE").is_none(),
+                    "experimental expert and draft switches require full Q8 joint hot profiles without mmap or staging");
+            }
+            if legacy.is_some() || layers.is_some() {
+                assert!(joint_waves && !force_q4 && residual.is_none()
+                    && decoder.w.experts[37][0].mmap.is_none()
+                    && std::env::var_os("AIOS_LAB_STAGE_CACHE").is_none()
+                    && std::env::var_os("AIOS_LAB_STAGE_TRACE").is_none()
+                    && std::env::var("AIOS_LAB_LAYER_SLOTS").as_deref()!=Ok("1")
+                    && matches!(dx_mode.as_str(), "off" | "0" | "head"),
+                    "IQ3 requires Q8 joint waves without mmap, residual or stage policies");
+                let dir = legacy.unwrap_or_else(|| std::env::var_os("AIOS_LAB_GSQ_DIR").unwrap_or_else(||"models".into()));
+                let ids = layers.unwrap_or_else(||"37".into());
+                for id in ids.to_str().unwrap().split(',') {
+                    let i:usize=id.parse().expect("GSQ layer index");
+                    assert!(i<40 && decoder.w.iq3[i].is_none(),"invalid or repeated layer");
+                    decoder.w.iq3[i]=Some(iq3::Experts::load(Path::new(&dir),i));
+                    if i==37 { eprintln!("AIOS Lab mixed Q8 + GSQ IQ3_XXS routed experts layer=37"); }
+                    else { eprintln!("AIOS Lab mixed Q8 + GSQ routed experts layer={i}"); }
+                }
+            }
             if std::env::var("AIOS_LAB_Q8_DRAFT").as_deref() == Ok("1") {
                 assert!(
                     joint_waves && !force_q4 && residual.is_none() && dx_mode == "head",
@@ -355,6 +464,9 @@ pub fn run(args: Vec<String>) {
                         )
                         .unwrap();
                     }
+                }
+                if let Some(verify) = decoder.mtp_batch {
+                    eprintln!("mtp_batch={} kv_only={} verify={verify}", decoder.mtp_calls, decoder.mtp_kv);
                 }
                 return;
             }

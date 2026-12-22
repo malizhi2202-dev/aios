@@ -65,6 +65,7 @@ impl StageCache {
 type Rows = Vec<(usize, usize)>;
 
 pub(in crate::host::qwen4) struct Worker {
+    window: Option<super::budget::Window>,
     stage: Option<StageCache>,
     trace: Option<(File, Vec<u8>, usize)>,
     pub(in crate::host::qwen4) limits: Option<[usize; 40]>,
@@ -76,17 +77,41 @@ pub(in crate::host::qwen4) struct Worker {
     verify: bool,
     calls: usize,
     vectors: usize,
+    shared_slot: Option<u8>,
+    shared_vectors: usize,
     wait: f64,
 }
 const MAX_K: usize = 45;
-const PER_SLOT_MIB: usize = 135;
+const fn slot_bytes(compact: bool) -> usize {
+    40 * ((GATE + DOWN) / 34) * if compact { 34 } else { 36 }
+}
 const RESERVE_MIB: usize = 128;
+
+// One 32-lane group per 32 rows. Adjacent blocks share a single scale
+// plane. All 16 data planes remain aligned and contain the original bytes.
+fn compact_q8(src: &[u8], blocks: usize) -> Vec<u8> {
+    assert!(blocks > 0 && blocks % 2 == 0 && src.len() % (32 * blocks * 34) == 0);
+    let group = 32 * blocks * 34;
+    let mut dst = vec![0; src.len()];
+    for (rows, target) in src.chunks_exact(group).zip(dst.chunks_exact_mut(group)) {
+        for (i, block) in rows.chunks_exact(34).enumerate() {
+            let b = i % blocks;
+            let base = (b / 2) * 2176 + (i / blocks) * 4;
+            let scale = base + (b % 2) * 2;
+            target[scale..scale+2].copy_from_slice(&block[..2]);
+            for (j, word) in block[2..].chunks_exact(4).enumerate() {
+                let at = base + (1 + 8 * (b % 2) + j) * 128;
+                target[at..at+4].copy_from_slice(word);
+            }
+        }
+    }
+    dst
+}
 
 // Query after both D3D12 queues and the vocabulary are allocated. Only auto
 // can shrink. A requested fixed size must either load exactly or fail.
-fn capacity(request: &str, room_bytes: usize) -> Option<usize> {
-    let room_mib = room_bytes >> 20;
-    let limit = (room_mib.saturating_sub(RESERVE_MIB) / PER_SLOT_MIB).min(MAX_K);
+fn capacity(request: &str, room_bytes: usize, compact: bool) -> Option<usize> {
+    let limit = (room_bytes.saturating_sub(RESERVE_MIB << 20) / slot_bytes(compact)).min(MAX_K);
     let k = match request {
         "auto" => limit,
         n => n.parse::<usize>().ok()?,
@@ -96,9 +121,14 @@ fn capacity(request: &str, room_bytes: usize) -> Option<usize> {
 
 fn plan(data: &str, k: usize) -> Vec<[u8; 256]> {
     assert!((1..=MAX_K).contains(&k));
+    layout_for(data,[k;40])
+}
+fn layout_for(data:&str,sizes:[usize;40])->Vec<[u8;256]> {
     let layers: Vec<_> = data
         .lines()
-        .map(|line| {
+        .enumerate()
+        .map(|(layer,line)| {
+            let k=sizes[layer];
             let counts: Vec<u64> = line
                 .split_whitespace()
                 .map(|v| v.parse().expect("route count"))
@@ -145,8 +175,10 @@ impl Worker {
     pub(super) fn new(w: &Weights, profile: &str, verify: bool) -> Self {
         let request = std::env::var("AIOS_LAB_HOT_K").unwrap_or_else(|_| "24".into());
         let counts = std::fs::read_to_string(profile).expect("Q8 calibration profile");
-        let limits = (std::env::var("AIOS_LAB_LAYER_SLOTS").as_deref() == Ok("1"))
-            .then(|| cpu_limits(&counts));
+        let global=std::env::var("AIOS_LAB_Q8_GLOBAL").as_deref()==Ok("1");
+        let limits = if global { Some([96;40]) } else {
+            (std::env::var("AIOS_LAB_LAYER_SLOTS").as_deref() == Ok("1")).then(|| cpu_limits(&counts))
+        };
         let files: Vec<Files> = w
             .experts
             .iter()
@@ -163,6 +195,18 @@ impl Worker {
             })
             .collect();
         assert_eq!(files.len(), 40);
+        let gsq = w.iq3.each_ref().map(Option::is_some);
+        // Reserve the final slot in each layer for the always-active shared
+        // expert. Its gate/up and down have the same geometry as routed Q8.
+        let shared_slot = (std::env::var("AIOS_LAB_Q8_SHARED").as_deref() == Ok("1")).then_some(38u8);
+        let shared = shared_slot.map(|_| (0..40).map(|l| {
+            let matrix = |name: &str| &w.matrices[&format!("layers.{l}.mlp.shared_expert.{name}_proj.weight")];
+            let mut gate = matrix("gate").clone();
+            gate.extend_from_slice(matrix("up"));
+            let down = matrix("down").clone();
+            assert_eq!((gate.len(), down.len()), (GATE, DOWN));
+            [gate, down]
+        }).collect::<Vec<_>>());
         let (send, rx) = sync_channel::<Request>(1);
         let (tx, receive) = sync_channel(1);
         let (ready, wait) = sync_channel(0);
@@ -173,17 +217,34 @@ impl Worker {
                 let (mut engine, cache) = Engine::open("worker");
                 let room = unsafe { (engine.room)(engine.ctx) };
                 eprintln!("hot_room_mib={} requested_k={request}", room >> 20);
-                let k = capacity(&request, room)
+                let compact = engine.compact;
+                let pack = if compact { compact_q8 } else { transpose_q8 };
+                let k = capacity(&request, room, compact)
                     .expect("invalid hot K or insufficient local D3D12 memory budget");
-                let layout = plan(&counts, k);
+                let mut layout = if global {
+                    let sizes=super::budget::gpu(&counts,k);
+                    eprintln!("global_gpu_slots={sizes:?}");
+                    layout_for(&counts,sizes)
+                } else {plan(&counts,k - usize::from(shared.is_some()))};
+                for (slots, skip) in layout.iter_mut().zip(gsq) {
+                    if skip { slots.fill(u8::MAX); }
+                }
                 let keys: Vec<[i32; 2]> = files
                     .iter()
                     .zip(&layout)
-                    .map(|(f, m)| {
+                    .enumerate()
+                    .map(|(layer, (f, m))| {
+                        if m.iter().all(|&slot| slot == u8::MAX) { return [-1;2]; }
                         std::array::from_fn(|part| {
                             let size = [GATE, DOWN][part];
-                            let stride = size / 34 * 36;
-                            let mut dst = vec![0u8; stride * k];
+                            let stride = if compact { size } else { size / 34 * 36 };
+                            let slots = m.iter().filter(|&&s|s!=u8::MAX).count();
+                            let mut dst = vec![0u8; stride * (slots + usize::from(shared.is_some()))];
+                            if let Some(weights) = &shared {
+                                assert_eq!(Some(slots as u8), shared_slot);
+                                dst[slots*stride..].copy_from_slice(
+                                    &pack(&weights[layer][part], [64, 16][part]));
+                            }
                             let mut tmp = Buffer::empty(size);
                             for (id, &slot) in m.iter().enumerate() {
                                 if slot == u8::MAX {
@@ -192,7 +253,7 @@ impl Worker {
                                 tmp.fill(&f[part], id);
                                 let at = stride * slot as usize;
                                 dst[at..at + stride]
-                                    .copy_from_slice(&transpose_q8(tmp.slice(), [64, 16][part]));
+                                    .copy_from_slice(&pack(tmp.slice(), [64, 16][part]));
                             }
                             let key = unsafe { cache(engine.ctx, dst.as_ptr(), dst.len()) };
                             assert!(key >= 0, "hot expert upload");
@@ -201,13 +262,19 @@ impl Worker {
                     })
                     .collect();
                 eprintln!(
-                    "hot_k={k} hot_mib={} upload_ms={:.3}",
-                    PER_SLOT_MIB * k,
-                    start.elapsed().as_secs_f64() * 1e3
+                    "hot_k={k} hot_mib={} upload_ms={:.3} compact={compact}",
+                    (slot_bytes(compact) / 40 * k * gsq.iter().filter(|&&skip| !skip).count()) as f64 / 1048576.,
+                    start.elapsed().as_secs_f64() * 1e3,
                 );
                 unsafe { (engine.seal)(engine.ctx) };
+                let reference = if verify { shared } else { None };
                 ready.send(layout.clone()).unwrap();
                 let mut busy = 0.0;
+                let chain = std::env::var("AIOS_LAB_Q8_CHAIN").as_deref()==Ok("1");
+                let mut compared=0usize;
+                let mut changed=0usize;
+                let mut max_abs=0f32;
+                let mut batches=0usize;
                 for request in rx {
                     let begin = Instant::now();
                     let Request {
@@ -217,6 +284,20 @@ impl Worker {
                         inputs,
                     } = request;
                     let n = slots.len();
+                    batches+=1;
+                    let mut fused=Vec::new();
+                    if chain {
+                        assert!((1..=128).contains(&n) && activations.len()==n*1089);
+                        fused.resize(n*2048,0u32);
+                        let [g,d]=keys[layer];
+                        assert_eq!(unsafe{(engine.chain)(engine.ctx,g,d,activations.as_ptr(),n as u32,fused.as_mut_ptr())},0,"hot chain");
+                        engine.calls+=1;
+                        if !verify {
+                            busy+=begin.elapsed().as_secs_f64()*1e3;
+                            tx.send(fused).unwrap();
+                            continue;
+                        }
+                    }
                     let up = engine.dispatch(keys[layer][0], &[], &activations, n, 1024, 64, false);
                     let mut packed = Vec::with_capacity(n * 273);
                     let mut mid = [0f32; 512];
@@ -230,6 +311,15 @@ impl Worker {
                     let down = engine.dispatch(keys[layer][1], &[], &packed, n, 2048, 16, false);
                     if verify {
                         for (i, &slot) in slots.iter().enumerate() {
+                            if Some(slot) == shared_slot {
+                                let [g, d] = &reference.as_ref().unwrap()[layer];
+                                let [expected] = q8::local_batch(g, [inputs[i].as_slice()]);
+                                engine.check(&up[i * 1024..(i + 1) * 1024], &expected, "shared up");
+                                let x: Vec<_> = (0..512).map(|j| silu(expected[j]) * expected[j+512]).collect();
+                                let [expected] = q8::local_batch(d, [x.as_slice()]);
+                                engine.check(&down[i * 2048..(i + 1) * 2048], &expected, "shared down");
+                                continue;
+                            }
                             let id = layout[layer].iter().position(|&v| v == slot).unwrap();
                             let mut g = Buffer::empty(GATE);
                             let mut d = Buffer::empty(DOWN);
@@ -245,8 +335,21 @@ impl Worker {
                         }
                     }
                     busy += begin.elapsed().as_secs_f64() * 1e3;
-                    tx.send(down).unwrap();
+                    if chain {
+                        // Above, both reference dispatches must still match the CPU bit for bit.
+                        for (&got,&reference) in fused.iter().zip(&down) {
+                            let delta=(f32::from_bits(got)-f32::from_bits(reference)).abs();
+                            assert!(delta.is_finite() && delta<0.001,"hot chain absolute error {delta}");
+                            compared+=1;
+                            changed+=usize::from(got!=reference);
+                            max_abs=max_abs.max(delta);
+                        }
+                        tx.send(fused).unwrap();
+                    } else {
+                        tx.send(down).unwrap();
+                    }
                 }
+                eprintln!("q8_chain={chain} batches={batches} compared={compared} changed={changed} max_abs={max_abs:e}");
                 eprintln!(
                     "hot_dispatches={} hot_checked={} hot_busy_ms={busy:.3}",
                     engine.calls, engine.checked
@@ -262,6 +365,7 @@ impl Worker {
         });
         assert!(stage.is_none() || trace.is_none(), "calibrate without a policy");
         Self {
+            window:global.then(super::budget::Window::new),
             stage,
             trace,
             limits,
@@ -273,13 +377,21 @@ impl Worker {
             verify,
             calls: 0,
             vectors: 0,
+            shared_slot,
+            shared_vectors: 0,
             wait: 0.,
         }
+    }
+    pub(in crate::host::qwen4) fn rebalance(&mut self)->Option<[usize;40]>{
+        let limits=self.limits.as_mut()?;
+        self.window.as_mut()?.update(limits).then_some(*limits)
     }
     pub(in crate::host::qwen4) fn record(&mut self, layer: usize, after_first: bool,
         initial: impl ExactSizeIterator<Item=usize>,
         jobs: impl ExactSizeIterator<Item=(usize, usize)>) {
-        if let Some((_, bytes, seeded)) = self.trace.as_mut() {
+        if let Some(w)=self.window.as_mut() {
+            w.observe(layer,jobs);
+        } else if let Some((_, bytes, seeded)) = self.trace.as_mut() {
             // The common header has already populated the CPU LRU via forward().
             if *seeded < 40 {
                 assert_eq!(layer, *seeded);
@@ -300,6 +412,10 @@ impl Worker {
     pub(in crate::host::qwen4) fn contains(&self, layer: usize, id: usize) -> bool {
         self.map[layer][id] != u8::MAX
     }
+    pub(in crate::host::qwen4) fn include_shared(&self, layer: usize, routes: &[Vec<usize>]) -> bool {
+        self.shared_slot.is_some()
+            && routes.len() + routes.iter().flatten().filter(|&&id| self.contains(layer, id)).count() <= 128
+    }
     pub(in crate::host::qwen4) fn start(
         &mut self,
         layer: usize,
@@ -313,6 +429,7 @@ impl Worker {
             inputs: vec![],
         };
         let mut rows = Vec::new();
+        let shared = self.shared_slot.filter(|_| self.include_shared(layer, routes));
         for (row, ids) in routes.iter().enumerate() {
             let mut packed = Vec::new();
             for (rank, &id) in ids.iter().enumerate() {
@@ -330,6 +447,17 @@ impl Worker {
                     req.inputs.push(x[row].clone());
                 }
                 rows.push((row, rank));
+            }
+            if let Some(slot) = shared {
+                if packed.is_empty() {
+                    q8::head_record_q16(&x[row], &mut packed);
+                }
+                req.slots.push(slot);
+                req.activations.push(slot as u32);
+                req.activations.extend_from_slice(&packed);
+                if self.verify { req.inputs.push(x[row].clone()); }
+                rows.push((row, 8));
+                self.shared_vectors += 1;
             }
         }
         if !rows.is_empty() {
@@ -350,6 +478,9 @@ impl Worker {
 }
 impl Drop for Worker {
     fn drop(&mut self) {
+        if let Some(slot) = self.shared_slot {
+            eprintln!("shared_slot={slot} shared_vectors={} verify={}", self.shared_vectors, self.verify);
+        }
         if let Some((mut file, bytes, _)) = self.trace.take() {
             use std::io::Write;
             file.write_all(&bytes).expect("write stage trace");
@@ -412,17 +543,46 @@ mod tests {
 
     #[test]
     fn select_capacity_from_remaining_budget() {
+        let capacity = |q, bytes| capacity(q, bytes, false);
+        let per_slot_mib = slot_bytes(false) >> 20;
+        assert_eq!(per_slot_mib, 135);
         assert_eq!(capacity("auto", 6237 << 20), Some(45));
         assert_eq!(capacity("auto", 8192 << 20), Some(45));
         assert_eq!(capacity("42", 6237 << 20), Some(42));
-        let exact = (RESERVE_MIB + 42 * PER_SLOT_MIB) << 20;
+        let exact = (RESERVE_MIB + 42 * per_slot_mib) << 20;
         assert_eq!(capacity("auto", exact), Some(42));
         assert_eq!(capacity("auto", exact - 1), Some(41));
         assert_eq!(capacity("42", exact - 1), None);
         assert_eq!(capacity("auto", 0), None);
-        assert_eq!(capacity("auto", (RESERVE_MIB + PER_SLOT_MIB - 1) << 20), None);
+        assert_eq!(capacity("auto", (RESERVE_MIB + per_slot_mib - 1) << 20), None);
         for bad in ["0", "46", "-1", "unknown", ""] {
             assert_eq!(capacity(bad, 8192 << 20), None);
+        }
+    }
+
+    #[test]
+    fn compact_capacity_and_lane_addresses() {
+        let exact = (RESERVE_MIB << 20) + 42 * slot_bytes(true);
+        assert_eq!(capacity("auto", 5517 << 20, false), Some(39));
+        assert_eq!(capacity("auto", 5517 << 20, true), Some(42));
+        assert_eq!(capacity("42", exact, true), Some(42));
+        assert_eq!(capacity("42", exact-1, true), None);
+        for blocks in [16, 64] {
+            let raw: Vec<u8> = (0..96 * blocks * 34).map(|i| (i ^ (i >> 7)) as u8).collect();
+            let packed = compact_q8(&raw, blocks);
+            assert_eq!(packed.len(), raw.len());
+            for row in 0..96 {
+                for b in 0..blocks {
+                    let addr = ((row / 32) * (blocks / 2) + b / 2) * 2176 + (row % 32) * 4;
+                    let at = (row * blocks + b) * 34;
+                    let scale = u32::from_le_bytes(packed[addr..addr+4].try_into().unwrap()) >> (16 * (b % 2));
+                    assert_eq!(&scale.to_le_bytes()[..2], &raw[at..at+2]);
+                    for j in 0..32 {
+                        let data = addr + (b % 2) * 1024 + (1 + j/4)*128 + j%4;
+                        assert_eq!(packed[data], raw[at+2+j]);
+                    }
+                }
+            }
         }
     }
 

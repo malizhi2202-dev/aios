@@ -140,6 +140,9 @@ pub(super) fn replay(
     positions: usize,
 ) -> Vec<(usize, usize, Vec<f32>)> {
     let mut decoder = Decoder {
+        mtp_batch: None,
+        mtp_calls: 0,
+        mtp_kv: 0,
         #[cfg(target_feature = "avx512vnni")]
         dx: None,
         depth: 1,

@@ -6,6 +6,7 @@ use super::{
     model::{Decoder, State, Stats, WaveWeights},
 };
 mod joint;
+mod policy;
 fn enabled(name: &str) -> bool {
     match std::env::var(name).as_deref() {
         Ok("1") => true,
@@ -149,11 +150,21 @@ pub(super) fn run(
         "preload_ready pid={} requested={mode} supported={supported}",
         std::process::id()
     );
+    let mut scheduler = policy::Policy::new(decoder, width, joint);
     let mut lines = std::io::stdin().lines();
     for wave in 0.. {
+        let framed = scheduler.as_ref().is_some_and(|s| s.framed);
+        let request = if framed {
+            let Some(line) = lines.next() else { break };
+            Some(policy::Request::parse(&line.expect("batch header"), width)
+                .expect("expected @batch WIDTH POLICY WIDE_AT"))
+        } else {
+            scheduler.as_ref().map(|s| s.default)
+        };
+        let count = request.map_or(width, |r| r.width);
         let mut lanes: Vec<_> = lines
             .by_ref()
-            .take(width)
+            .take(count)
             .map(|line| {
                 let line = line.unwrap();
                 let mut fields = line.split_whitespace();
@@ -181,6 +192,9 @@ pub(super) fn run(
                 }
             })
             .collect();
+        if framed {
+            assert_eq!(lanes.len(), count, "truncated Q8 batch");
+        }
         if lanes.is_empty() {
             break;
         }
@@ -188,6 +202,9 @@ pub(super) fn run(
             decoder.w.warm_core(&mut policy);
         }
         let start = Instant::now();
+        if let (Some(policy), Some(req)) = (scheduler.as_mut(), request) {
+            policy.apply(decoder, req, lanes.len(), wave);
+        }
         let mut stats = Stats {
             wave_weights: weights,
             ..Stats::default()
@@ -336,6 +353,9 @@ pub(super) fn run(
                 v.end
             );
         }
+    }
+    if let Some(policy) = scheduler {
+        policy.restore(decoder);
     }
     super::model::PROF.dump();
 }

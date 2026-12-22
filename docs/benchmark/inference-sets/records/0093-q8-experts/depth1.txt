@@ -1,0 +1,560 @@
+{"opts":{"AIOS_QWEN4_EXE":"output/aios-lab/release/aios-lab.exe","AIOS_CPU_WEIGHTS":"q8","AIOS_CPU_JOINT":"1","AIOS_CPU_HEADER":"1","AIOS_Q4_MTP":"output/qwen4-mtp-q8-v1","AIOS_Q4_THREADS":"10","AIOS_QWEN4_PREFILL":"chunked","AIOS_Q4_PRELOAD":"off","AIOS_CPU_WAVE":"1","AIOS_Q4_GPU_HEAD":"0","AIOS_Q4_DX12":"off","AIOS_CPU_RESIDUAL_DIR":"off","AIOS_CPU_Q8_MMAP":"0","AIOS_CPU_VECTOR_TOP":"0","AIOS_LAB_Q8_DX12":"head","AIOS_LAB_KV":"fp32","AIOS_LAB_Q8_DENSE":"1","AIOS_LAB_Q8_ASYNC":"1","AIOS_CPU_WAVE_DEPTH":"auto","AIOS_LAB_VERIFY8":"0","AIOS_LAB_PHASE_STATS":"1","AIOS_LAB_MOE_STATS":"1","AIOS_LAB_CORE_STATS":"1","AIOS_LAB_COLD_FUSE":"0","AIOS_LAB_HOT_K":"39","AIOS_LAB_QUAD_HITS":"0","AIOS_LAB_ADAPT_DEPTH":"1","AIOS_LAB_DRAFT_PREFETCH":"0","AIOS_LAB_HOT_PROFILE":"docs/benchmark/inference-sets/records/0066-q8-hot/routes.tsv"},"args":["tools/qwen4-cpu.cjs","--set=docs/benchmark/inference-sets/0093-experts.tsv","16","96"],"hashes":{"output/aios-lab/release/aios-lab.exe":"dcfc0692d3d8efdabf4850c185c1ed0c8d26e6b8e7361bc51b4b3b2c19c297d4","output/aios-lab/release/aios_dx12.dll":"11085b92eabf5d83c103308921329511518590166bca7f92a4ba404142824a89","docs/benchmark/inference-sets/0093-experts.tsv":"43ac8f10386b371475a811cf73b493ec23bd7afd723a9ad6210f38f7af06fa18","docs/benchmark/inference-sets/records/0066-q8-hot/routes.tsv":"b6e265b463bc1cf73c26dc7a44e4575a4f87e52f9efe14201019fbbf796813de","models/qwen4-parts/tiktoken.model":"0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315","output/qwen4-q8-v1/hashes.tsv":"0d8aa12f4dcf136609f646cbd630da8696e66164641afcb1be4d4057154bd053","output/qwen4-mtp-q8-v1/hashes.tsv":"c68adf9b5cdf141b686092e9c1f9682ac65ba28d70ad1582cfd7c0e66d551519"}}
+dx12_device=NVIDIA GeForce RTX 5070 Laptop GPU dedicated_mib=7891 shader=cs_6_4
+dx12_device=NVIDIA GeForce RTX 5070 Laptop GPU dedicated_mib=7891 shader=cs_6_4
+hot_room_mib=5517 requested_k=39
+hot_k=39 hot_mib=5265 upload_ms=5016.494
+dx12_expert_layers=0
+dx12_mode=head matrices=41 bytes=1327104000 verify=false init_ms=6185.541
+waves=1 weights=All wfmt=Q8 threads=10 cap=96 residual=false prefix=16 load_ms=6928.502 direct=true mtp=true kv=fp32 wide=true vnni=Q16 depth=auto joint=true
+preload_ready pid=15876 requested=off supported=false
+request=0 limit=8 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 122385, 95761, 125140, 96984, 96742, 95879, 99951, 10992, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=0 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+kv_direct=false kv_pages=false sealed_pages=0
+experiment=0 quad_vectors=0 checked=false adaptive=true changes=2 caps=[0, 1, 2, 0] draft_probes=0 predict_ms=0.0000
+wave=0 lanes=1 first=3.65227860 last=4.14131930 decoded=7 shared=2628 decode_shared=720 misses=898 wait_ms=621.9581 moe_ms=1026.3218 jobs=4732 tiles=32528 tile_reuse=16464 queued=0 ready=0 scored=7 attempted=5 accepted=4 draft_ms=68.7663 depth=4 auto_depth=true cache=false proposed=3,2,0,0 kept=3,1,0,0 prefetch=0 useful=0 times=[(3652.2785999999996, 1, 0, 0), (130.54210000000043, 1, 1, 1), (178.18469999999965, 1, 2, 1), (180.31390000000025, 1, 2, 2)]
+reuse_wave=0 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=0 pre_miss=718 pre_fuse=0 pre_wait=508.38200 pre_hot=3.95140 pre_moe=777.57080 pre_head=1.95910 pre_draft=0.00450 gen_miss=180 gen_fuse=0 gen_wait=113.57610 gen_hot=0.81230 gen_moe=248.75100 gen_head=14.47140 gen_draft=68.76180
+core=0 stage=pre calls=4 rows=15 snapshots=330 ple=7385000 mix_att=35625200 mix_ffn=32449500 lin_in=48969100 lin_out=28469300 prep=11935000 state=24899900 save=67645300 full_in=13766100 full_out=10891600 kv=4562600 rollback=0 head_dx=1812600
+core=0 stage=gen calls=3 rows=8 snapshots=150 ple=5177000 mix_att=23914600 mix_ffn=21305500 lin_in=31585000 lin_out=20847300 prep=6407100 state=14019100 save=13559000 full_in=9240200 full_out=7580300 kv=2892100 rollback=4700 head_dx=13937700
+overlap=0 stage=pre groups=141 hidden=10 delayed=0 span_ns=684257900 tail_ns=506363300
+hit_pair=0 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=0 stage=pre layers=160 hits=583 cold=718 singles=25 parallel=0 checked=0 dense_ms=66.178800 hit_ms=86.970400 cold_ms=74.300700 single_ms=4.126600 read_ms=3999.325100
+overlap=0 stage=gen groups=83 hidden=6 delayed=0 span_ns=189828500 tail_ns=111558000
+hit_pair=0 stage=gen small=158 vectors=215 paired=0 verified=0 small_ms=27.497300
+moe=0 stage=gen layers=120 hits=552 cold=180 singles=33 parallel=0 checked=0 dense_ms=30.145100 hit_ms=69.362600 cold_ms=23.572800 single_ms=5.199300 read_ms=452.572200
+peak_bytes=11935375360 rss_bytes=11665174528 faults=5997401 cpu_ms=24828
+done=0 input=31 output=8 stop=limit ttft=3.65227860 total=4.14131930 tokens=[2, 220, 122385, 95761, 125140, 99951, 271, 122385]
+{"text":"# 竹子是草本植物\n\n竹子"}
+request=1 limit=10 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 125372, 109891, 102115, 101676, 98630, 141012, 1710, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=1 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=1 quad_vectors=0 checked=false adaptive=true changes=1 caps=[1, 0, 5, 0] draft_probes=0 predict_ms=0.0000
+wave=1 lanes=1 first=0.72348450 last=1.42412820 decoded=9 shared=2614 decode_shared=933 misses=553 wait_ms=350.3728 moe_ms=773.0992 jobs=5706 tiles=36832 tile_reuse=10512 queued=0 ready=0 scored=8 attempted=6 accepted=3 draft_ms=61.1828 depth=4 auto_depth=true cache=false proposed=4,1,1,0 kept=2,1,0,0 prefetch=0 useful=0 times=[(723.4845, 1, 0, 0), (114.63480000000004, 1, 1, 0), (146.09859999999998, 1, 1, 1), (181.28270000000012, 1, 3, 2), (77.96709999999996, 1, 0, 0), (114.4383, 1, 1, 0), (66.2221999999999, 1, 0, 0)]
+reuse_wave=1 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=1 pre_miss=332 pre_fuse=0 pre_wait=222.72980 pre_hot=4.65270 pre_moe=422.55930 pre_head=2.35830 pre_draft=0.00040 gen_miss=221 gen_fuse=0 gen_wait=127.64300 gen_hot=1.38310 gen_moe=350.53990 gen_head=23.35430 gen_draft=61.18240
+core=1 stage=pre calls=4 rows=14 snapshots=300 ple=6262500 mix_att=39310100 mix_ffn=31265300 lin_in=45831900 lin_out=28781600 prep=10647500 state=22999700 save=64711700 full_in=14479700 full_out=10217200 kv=3934900 rollback=0 head_dx=2221600
+core=1 stage=gen calls=6 rows=12 snapshots=180 ple=6902100 mix_att=41955800 mix_ffn=37411700 lin_in=55094100 lin_out=38424600 prep=10042700 state=20696100 save=17149600 full_in=18632900 full_out=13794100 kv=4688700 rollback=10400 head_dx=22499000
+overlap=1 stage=pre groups=100 hidden=4 delayed=0 span_ns=334680300 tail_ns=220598500
+hit_pair=1 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=1 stage=pre layers=160 hits=677 cold=332 singles=24 parallel=0 checked=0 dense_ms=44.199600 hit_ms=91.834200 cold_ms=37.113400 single_ms=3.562600 read_ms=1316.371000
+overlap=1 stage=gen groups=125 hidden=2 delayed=0 span_ns=236494200 tail_ns=126389600
+hit_pair=1 stage=gen small=361 vectors=421 paired=0 verified=0 small_ms=54.430500
+moe=1 stage=gen layers=240 hits=1072 cold=221 singles=55 parallel=0 checked=0 dense_ms=44.729900 hit_ms=126.569200 cold_ms=33.788300 single_ms=8.931500 read_ms=427.030500
+peak_bytes=13819502592 rss_bytes=13548601344 faults=6541100 cpu_ms=32968
+done=1 input=30 output=10 stop=limit ttft=0.72348450 total=1.42412820 tokens=[332, 106943, 96075, 95835, 332, 271, 102115, 97075, 98630, 96376]
+{"text":"**一目十行**\n\n形容阅读速度极"}
+request=2 limit=16 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 98832, 119070, 109599, 112067, 97909, 96466, 96418, 10992, 96220, 117443, 97913, 1710, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=2 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=2 quad_vectors=0 checked=false adaptive=true changes=1 caps=[0, 0, 2, 4] draft_probes=0 predict_ms=0.0000
+wave=2 lanes=1 first=1.26545360 last=2.14538190 decoded=15 shared=3369 decode_shared=1310 misses=775 wait_ms=501.0605 moe_ms=1144.7164 jobs=7511 tiles=56016 tile_reuse=19536 queued=0 ready=0 scored=12 attempted=9 accepted=9 draft_ms=72.4352 depth=4 auto_depth=true cache=false proposed=4,4,1,0 kept=4,4,1,0 prefetch=0 useful=0 times=[(1265.4536, 1, 0, 0), (182.98899999999983, 1, 2, 2), (218.38639999999998, 1, 3, 3), (130.9064000000002, 1, 2, 2), (70.05709999999988, 1, 0, 0), (158.91129999999998, 1, 2, 2), (118.6780999999999, 1, 0, 0)]
+reuse_wave=2 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=2 pre_miss=613 pre_fuse=0 pre_wait=415.16270 pre_hot=4.59880 pre_moe=776.84520 pre_head=2.31280 pre_draft=0.00030 gen_miss=162 gen_fuse=0 gen_wait=85.89780 gen_hot=14.23600 gen_moe=367.87120 gen_head=28.43770 gen_draft=72.43490
+core=2 stage=pre calls=5 rows=19 snapshots=420 ple=8129900 mix_att=62234000 mix_ffn=74889400 lin_in=64064200 lin_out=38616900 prep=16185100 state=47008300 save=84005100 full_in=30432900 full_out=26777400 kv=6406200 rollback=0 head_dx=2194100
+core=2 stage=gen calls=6 rows=15 snapshots=270 ple=10639200 mix_att=97284200 mix_ffn=50365600 lin_in=68224100 lin_out=43148800 prep=13750300 state=51244600 save=30062900 full_in=23634300 full_out=15172300 kv=6511900 rollback=0 head_dx=27483500
+overlap=2 stage=pre groups=147 hidden=15 delayed=0 span_ns=610452100 tail_ns=396094000
+hit_pair=2 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=2 stage=pre layers=200 hits=1303 cold=613 singles=27 parallel=0 checked=0 dense_ms=78.239900 hit_ms=159.916000 cold_ms=69.459900 single_ms=5.109300 read_ms=3177.289600
+overlap=2 stage=gen groups=110 hidden=21 delayed=0 span_ns=192652400 tail_ns=79188800
+hit_pair=2 stage=gen small=262 vectors=312 paired=0 verified=0 small_ms=41.930800
+moe=2 stage=gen layers=240 hits=1423 cold=162 singles=60 parallel=0 checked=0 dense_ms=45.666200 hit_ms=160.903500 cold_ms=40.516000 single_ms=12.888800 read_ms=295.967200
+peak_bytes=15863803904 rss_bytes=15593472000 faults=7124012 cpu_ms=43296
+done=2 input=35 output=16 stop=limit ttft=1.26545360 total=2.14538190 tokens=[2, 220, 119070, 109599, 95865, 97909, 96466, 96418, 101684, 271, 332, 98144, 97494, 4960, 99978, 96466]
+{"text":"# 遍历数组时避免越界的原因\n\n**核心原因：访问越"}
+request=3 limit=20 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 95815, 97706, 96373, 113435, 130217, 96200, 97430, 139041, 99460, 1710, 100000, 98266, 101632, 103955, 98093, 97405, 97380, 10992, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=3 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=3 quad_vectors=0 checked=false adaptive=true changes=5 caps=[3, 2, 5, 0] draft_probes=0 predict_ms=0.0000
+wave=3 lanes=1 first=1.43946700 last=2.45620730 decoded=19 shared=4715 decode_shared=1599 misses=780 wait_ms=531.3410 moe_ms=1274.4562 jobs=10005 tiles=82304 tile_reuse=32416 queued=0 ready=0 scored=17 attempted=11 accepted=9 draft_ms=96.4558 depth=4 auto_depth=true cache=false proposed=8,3,0,0 kept=6,3,0,0 prefetch=0 useful=0 times=[(1439.467, 1, 0, 0), (88.69220000000011, 1, 1, 1), (66.39069999999991, 1, 0, 0), (100.53389999999985, 1, 1, 0), (74.32719999999992, 1, 0, 0), (90.8939000000002, 1, 1, 1), (103.00120000000001, 1, 1, 0), (96.06890000000013, 1, 1, 1), (118.48409999999987, 1, 2, 2), (145.39709999999982, 1, 2, 2), (132.9511000000001, 1, 2, 2)]
+reuse_wave=3 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=3 pre_miss=634 pre_fuse=0 pre_wait=453.14440 pre_hot=5.13640 pre_moe=852.11610 pre_head=1.96020 pre_draft=0.00060 gen_miss=146 gen_fuse=0 gen_wait=78.19660 gen_hot=4.59140 gen_moe=422.34010 gen_head=41.54540 gen_draft=96.45520
+core=3 stage=pre calls=6 rows=25 snapshots=570 ple=10990700 mix_att=71215300 mix_ffn=52111400 lin_in=79691800 lin_out=46043100 prep=21062000 state=78959300 save=117472900 full_in=23589500 full_out=46342900 kv=8724100 rollback=0 head_dx=1817000
+core=3 stage=gen calls=10 rows=21 snapshots=330 ple=14901500 mix_att=72200100 mix_ffn=69119100 lin_in=92333000 lin_out=67142700 prep=17647600 state=33571700 save=28744500 full_in=26654300 full_out=23707100 kv=9059200 rollback=7700 head_dx=40102200
+overlap=3 stage=pre groups=183 hidden=21 delayed=0 span_ns=653579500 tail_ns=413407800
+hit_pair=3 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=3 stage=pre layers=240 hits=1897 cold=634 singles=36 parallel=0 checked=0 dense_ms=49.533000 hit_ms=223.951800 cold_ms=91.305200 single_ms=7.163300 read_ms=2592.221300
+overlap=3 stage=gen groups=107 hidden=12 delayed=0 span_ns=169665400 tail_ns=77256400
+hit_pair=3 stage=gen small=343 vectors=414 paired=0 verified=0 small_ms=47.135800
+moe=3 stage=gen layers=400 hits=2467 cold=146 singles=72 parallel=0 checked=0 dense_ms=52.852600 hit_ms=240.979800 cold_ms=25.339000 single_ms=12.829000 read_ms=241.432900
+peak_bytes=16362786816 rss_bytes=16092762112 faults=7329512 cpu_ms=56984
+done=3 input=41 output=20 stop=limit ttft=1.43946700 total=2.45620730 tokens=[2, 220, 98266, 113089, 97430, 100574, 97553, 97893, 139041, 99460, 271, 550, 220, 96845, 95744, 4960, 108573, 97380, 99474, 9616]
+{"text":"# 快速核对手机照片是否全部复制到电脑\n\n## 方法一：对比文件数量（"}
+request=4 limit=8 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 111654, 2005, 127236, 828, 103739, 148167, 1710, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=4 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=4 quad_vectors=0 checked=false adaptive=true changes=0 caps=[0, 0, 2, 0] draft_probes=0 predict_ms=0.0000
+wave=4 lanes=1 first=0.56894120 last=0.73380710 decoded=3 shared=1734 decode_shared=108 misses=188 wait_ms=112.6884 moe_ms=341.3238 jobs=3706 tiles=22528 tile_reuse=4576 queued=0 ready=0 scored=3 attempted=1 accepted=1 draft_ms=15.4520 depth=4 auto_depth=true cache=false proposed=1,0,0,0 kept=1,0,0,0 prefetch=0 useful=0 times=[(568.9412, 1, 0, 0), (62.7432, 1, 0, 0), (102.12270000000001, 1, 1, 1)]
+reuse_wave=4 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=4 pre_miss=164 pre_fuse=0 pre_wait=99.36780 pre_hot=6.13240 pre_moe=276.26560 pre_head=2.66150 pre_draft=0.00040 gen_miss=24 gen_fuse=0 gen_wait=13.32060 gen_hot=2.57150 gen_moe=65.05820 gen_head=6.10480 gen_draft=15.45160
+core=4 stage=pre calls=4 rows=14 snapshots=300 ple=5420400 mix_att=32787600 mix_ffn=29939600 lin_in=44986500 lin_out=27478300 prep=10740400 state=22373100 save=66605400 full_in=13756800 full_out=11015400 kv=4052300 rollback=0 head_dx=2407500
+core=4 stage=gen calls=2 rows=3 snapshots=30 ple=2039600 mix_att=14141900 mix_ffn=12084100 lin_in=16269500 lin_out=12822100 prep=2557000 state=4712300 save=2852100 full_in=5009600 full_out=4365600 kv=1187900 rollback=0 head_dx=5585400
+overlap=4 stage=pre groups=86 hidden=12 delayed=0 span_ns=187119500 tail_ns=98640400
+hit_pair=4 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=4 stage=pre layers=160 hits=940 cold=164 singles=42 parallel=0 checked=0 dense_ms=23.479900 hit_ms=110.433100 cold_ms=24.409100 single_ms=7.427400 read_ms=443.760300
+overlap=4 stage=gen groups=21 hidden=0 delayed=0 span_ns=27798100 tail_ns=13162400
+hit_pair=4 stage=gen small=150 vectors=163 paired=0 verified=0 small_ms=20.903200
+moe=4 stage=gen layers=80 hits=280 cold=24 singles=17 parallel=0 checked=0 dense_ms=8.750400 hit_ms=33.007900 cold_ms=4.014600 single_ms=2.766700 read_ms=30.871100
+peak_bytes=16372092928 rss_bytes=16101609472 faults=7414485 cpu_ms=62031
+done=4 input=30 output=4 stop=eos ttft=0.56894120 total=0.73380710 tokens=[332, 124270, 332, 248046]
+{"text":"**明朗**<|im_end|>"}
+request=5 limit=8 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 101637, 97015, 110039, 443, 220, 99151, 96217, 101857, 98415, 10992, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=5 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=5 quad_vectors=0 checked=false adaptive=true changes=1 caps=[0, 0, 1, 1] draft_probes=0 predict_ms=0.0000
+wave=5 lanes=1 first=0.84766330 last=1.15276250 decoded=7 shared=2811 decode_shared=850 misses=457 wait_ms=296.8984 moe_ms=644.0292 jobs=4869 tiles=38944 tile_reuse=15792 queued=0 ready=0 scored=5 attempted=5 accepted=5 draft_ms=28.5600 depth=4 auto_depth=true cache=false proposed=2,2,1,0 kept=2,2,1,0 prefetch=0 useful=0 times=[(847.6633, 1, 0, 0), (164.47539999999995, 1, 3, 3), (140.62379999999996, 1, 2, 2)]
+reuse_wave=5 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=5 pre_miss=373 pre_fuse=0 pre_wait=254.66980 pre_hot=6.49230 pre_moe=500.61870 pre_head=1.98990 pre_draft=0.00040 gen_miss=84 gen_fuse=0 gen_wait=42.22860 gen_hot=0.16630 gen_moe=143.41050 gen_head=12.39000 gen_draft=28.55960
+core=5 stage=pre calls=5 rows=17 snapshots=360 ple=7449200 mix_att=40580100 mix_ffn=38838900 lin_in=55408900 lin_out=34570500 prep=12600500 state=27333900 save=72143600 full_in=16969300 full_out=12367300 kv=5038000 rollback=0 head_dx=1845400
+core=5 stage=gen calls=2 rows=7 snapshots=150 ple=4989100 mix_att=19731400 mix_ffn=14410700 lin_in=21589500 lin_out=14562200 prep=5469800 state=11388000 save=13468400 full_in=6295100 full_out=6115700 kv=2306500 rollback=0 head_dx=12062900
+overlap=5 stage=pre groups=112 hidden=17 delayed=0 span_ns=383247200 tail_ns=253155800
+hit_pair=5 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=5 stage=pre layers=200 hits=1301 cold=373 singles=32 parallel=0 checked=0 dense_ms=27.817300 hit_ms=150.768200 cold_ms=43.913300 single_ms=6.181200 read_ms=1693.988700
+overlap=5 stage=gen groups=48 hidden=10 delayed=0 span_ns=92290200 tail_ns=41359800
+hit_pair=5 stage=gen small=25 vectors=38 paired=0 verified=0 small_ms=4.008400
+moe=5 stage=gen layers=80 hits=676 cold=84 singles=24 parallel=0 checked=0 dense_ms=12.717800 hit_ms=69.449200 cold_ms=12.931700 single_ms=4.581500 read_ms=183.079000
+peak_bytes=16392990720 rss_bytes=16122191872 faults=7502337 cpu_ms=68781
+done=5 input=33 output=8 stop=limit ttft=0.84766330 total=1.15276250 tokens=[101637, 97015, 110039, 2972, 45, 332, 220, 99151]
+{"text":"地图上的字母 **N** 通常"}
+request=6 limit=20 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 111918, 97706, 111667, 121933, 105041, 3709, 103762, 96838, 95952, 105041, 1710, 96237, 113460, 95726, 100802, 96674, 104213, 96796, 97990, 102205, 98129, 1710, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=6 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=6 quad_vectors=0 checked=false adaptive=true changes=3 caps=[2, 3, 5, 0] draft_probes=0 predict_ms=0.0000
+wave=6 lanes=1 first=1.18592770 last=2.33489660 decoded=19 shared=5335 decode_shared=1815 misses=760 wait_ms=441.3419 moe_ms=1221.8598 jobs=10985 tiles=89520 tile_reuse=31072 queued=0 ready=0 scored=15 attempted=12 accepted=9 draft_ms=83.6331 depth=4 auto_depth=true cache=false proposed=9,3,0,0 kept=7,2,0,0 prefetch=0 useful=0 times=[(1185.9277, 1, 0, 0), (117.50600000000011, 1, 2, 1), (87.97429999999994, 1, 1, 1), (106.18759999999993, 1, 1, 0), (95.55510000000011, 1, 1, 0), (95.56900000000002, 1, 1, 1), (114.13910000000004, 1, 1, 1), (112.15049999999982, 1, 1, 1), (153.16069999999993, 1, 2, 2), (182.55930000000032, 1, 2, 2), (84.16729999999984, 1, 0, 0)]
+reuse_wave=6 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=6 pre_miss=455 pre_fuse=0 pre_wait=272.43890 pre_hot=6.25850 pre_moe=661.42580 pre_head=1.94240 pre_draft=0.00030 gen_miss=305 gen_fuse=0 gen_wait=168.90300 gen_hot=0.67690 gen_moe=560.43400 gen_head=41.49700 gen_draft=83.63280
+core=6 stage=pre calls=7 rows=29 snapshots=660 ple=11560100 mix_att=62670400 mix_ffn=59544000 lin_in=84290600 lin_out=49488400 prep=21508400 state=48092900 save=100001200 full_in=24270300 full_out=19231500 kv=10311300 rollback=0 head_dx=1820100
+core=6 stage=gen calls=10 rows=22 snapshots=360 ple=17019800 mix_att=70608300 mix_ffn=64430800 lin_in=93843500 lin_out=66770000 prep=18138100 state=35324100 save=32548600 full_in=29069400 full_out=23901900 kv=10293100 rollback=9700 head_dx=39994900
+overlap=6 stage=pre groups=177 hidden=26 delayed=0 span_ns=486302500 tail_ns=267284300
+hit_pair=6 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=6 stage=pre layers=280 hits=2273 cold=455 singles=54 parallel=0 checked=0 dense_ms=41.674200 hit_ms=253.962100 cold_ms=59.638400 single_ms=9.864100 read_ms=1608.430100
+overlap=6 stage=gen groups=185 hidden=23 delayed=0 span_ns=332444700 tail_ns=167003500
+hit_pair=6 stage=gen small=323 vectors=442 paired=0 verified=0 small_ms=46.435800
+moe=6 stage=gen layers=400 hits=2562 cold=305 singles=95 parallel=0 checked=0 dense_ms=58.144900 hit_ms=263.262400 cold_ms=47.890100 single_ms=16.366100 read_ms=671.934500
+peak_bytes=16453926912 rss_bytes=16183488512 faults=7600113 cpu_ms=83984
+done=6 input=45 output=20 stop=limit ttft=1.18592770 total=2.33489660 tokens=[99545, 100802, 115728, 4960, 96161, 96712, 101621, 105041, 96341, 96336, 101642, 24, 25, 15, 15, 115503, 96337, 16, 15, 25]
+{"text":"各位读者请注意：因故今日开门时间由上午9:00推迟至10:"}
+request=7 limit=10 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 95772, 129828, 96067, 3709, 12513, 2552, 220, 101808, 97239, 96407, 10992, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=7 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=7 quad_vectors=0 checked=false adaptive=true changes=3 caps=[1, 0, 1, 2] draft_probes=0 predict_ms=0.0000
+wave=7 lanes=1 first=0.86155940 last=1.40069850 decoded=9 shared=3154 decode_shared=1030 misses=530 wait_ms=319.5933 moe_ms=751.4017 jobs=6126 tiles=47696 tile_reuse=18896 queued=0 ready=0 scored=8 attempted=7 accepted=5 draft_ms=48.8673 depth=4 auto_depth=true cache=false proposed=4,2,1,0 kept=3,1,1,0 prefetch=0 useful=0 times=[(861.5594, 1, 0, 0), (205.37889999999993, 1, 3, 3), (108.12030000000017, 1, 1, 1), (134.43119999999988, 1, 2, 0), (91.20870000000014, 1, 1, 1)]
+reuse_wave=7 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=7 pre_miss=370 pre_fuse=0 pre_wait=225.59220 pre_hot=3.54300 pre_moe=493.54920 pre_head=2.42930 pre_draft=0.00040 gen_miss=160 gen_fuse=0 gen_wait=94.00110 gen_hot=2.14870 gen_moe=257.85250 gen_head=20.64030 gen_draft=48.86690
+core=7 stage=pre calls=5 rows=18 snapshots=390 ple=7769200 mix_att=43844400 mix_ffn=38517200 lin_in=59341500 lin_out=35849400 prep=13879400 state=29733900 save=77373600 full_in=17641400 full_out=13452800 kv=5409600 rollback=0 head_dx=2306500
+core=7 stage=gen calls=4 rows=11 snapshots=210 ple=6647400 mix_att=31165300 mix_ffn=28970800 lin_in=40123000 lin_out=26784700 prep=8624900 state=21988800 save=19410000 full_in=13100800 full_out=10318600 kv=3970000 rollback=13800 head_dx=19986300
+overlap=7 stage=pre groups=139 hidden=13 delayed=0 span_ns=378737200 tail_ns=222826800
+hit_pair=7 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=7 stage=pre layers=200 hits=1497 cold=370 singles=46 parallel=0 checked=0 dense_ms=29.414600 hit_ms=171.480100 cold_ms=46.252000 single_ms=7.580900 read_ms=1302.896700
+overlap=7 stage=gen groups=80 hidden=10 delayed=0 span_ns=169806800 tail_ns=92988400
+hit_pair=7 stage=gen small=173 vectors=230 paired=0 verified=0 small_ms=28.946200
+moe=7 stage=gen layers=160 hits=954 cold=160 singles=44 parallel=0 checked=0 dense_ms=22.199800 hit_ms=107.409400 cold_ms=21.127700 single_ms=7.122300 read_ms=500.944200
+peak_bytes=16490459136 rss_bytes=16219676672 faults=7691931 cpu_ms=91687
+done=7 input=34 output=10 stop=limit ttft=0.86155940 total=1.40069850 tokens=[2, 1510, 12513, 2552, 63, 220, 101772, 101680, 271, 63]
+{"text":"# `git status` 命令的作用\n\n`"}
+request=8 limit=10 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 131923, 95940, 96838, 109152, 97738, 96311, 109152, 3709, 133607, 111229, 10992, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=8 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=8 quad_vectors=0 checked=false adaptive=true changes=1 caps=[0, 3, 2, 0] draft_probes=0 predict_ms=0.0000
+wave=8 lanes=1 first=0.85734810 last=1.41106620 decoded=9 shared=3662 decode_shared=1358 misses=471 wait_ms=280.0432 moe_ms=732.2188 jobs=5938 tiles=49008 tile_reuse=27360 queued=0 ready=0 scored=9 attempted=7 accepted=4 draft_ms=46.3178 depth=4 auto_depth=true cache=false proposed=4,2,1,0 kept=4,0,0,0 prefetch=0 useful=0 times=[(857.3480999999999, 1, 0, 0), (90.66320000000006, 1, 1, 1), (145.51009999999997, 1, 3, 1), (136.09700000000012, 1, 2, 1), (97.23839999999994, 1, 1, 1), (84.20939999999999, 1, 0, 0)]
+reuse_wave=8 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=8 pre_miss=353 pre_fuse=0 pre_wait=216.15900 pre_hot=2.12570 pre_moe=487.05170 pre_head=3.10020 pre_draft=0.00040 gen_miss=118 gen_fuse=0 gen_wait=63.88420 gen_hot=2.26520 gen_moe=245.16710 gen_head=22.50030 gen_draft=46.31740
+core=8 stage=pre calls=5 rows=18 snapshots=390 ple=7932300 mix_att=45175200 mix_ffn=39610600 lin_in=59817700 lin_out=34471400 prep=13825200 state=30676500 save=75629100 full_in=18922400 full_out=12799800 kv=5385600 rollback=0 head_dx=2949000
+core=8 stage=gen calls=5 rows=12 snapshots=210 ple=6954800 mix_att=40043600 mix_ffn=32712600 lin_in=47194400 lin_out=33385300 prep=10169700 state=19001600 save=19250200 full_in=14245800 full_out=11727200 kv=4335100 rollback=10800 head_dx=21043200
+overlap=8 stage=pre groups=129 hidden=10 delayed=0 span_ns=373057200 tail_ns=214529100
+hit_pair=8 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=8 stage=pre layers=200 hits=1550 cold=353 singles=33 parallel=0 checked=0 dense_ms=29.011700 hit_ms=176.705700 cold_ms=46.337700 single_ms=5.545800 read_ms=1239.004600
+overlap=8 stage=gen groups=86 hidden=5 delayed=0 span_ns=133136000 tail_ns=63118500
+hit_pair=8 stage=gen small=229 vectors=301 paired=0 verified=0 small_ms=36.789500
+moe=8 stage=gen layers=200 hits=1042 cold=118 singles=56 parallel=0 checked=0 dense_ms=27.123900 hit_ms=118.729800 cold_ms=21.768100 single_ms=9.512400 read_ms=204.523600
+peak_bytes=16513810432 rss_bytes=16243200000 faults=7780445 cpu_ms=100093
+done=8 input=34 output=10 stop=limit ttft=0.85734810 total=1.41106620 tokens=[550, 220, 101776, 271, 139732, 100956, 133607, 104607, 95814, 4960]
+{"text":"## 解答\n\n长方形的周长公式为："}
+request=9 limit=20 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 96237, 104870, 111091, 96037, 127588, 96674, 104213, 109988, 3709, 101606, 104010, 137711, 95793, 109727, 1710, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=9 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=9 quad_vectors=0 checked=false adaptive=true changes=1 caps=[1, 0, 11, 0] draft_probes=0 predict_ms=0.0000
+wave=9 lanes=1 first=0.92828790 last=2.13645360 decoded=19 shared=4537 decode_shared=1646 misses=564 wait_ms=336.4986 moe_ms=1030.7594 jobs=9223 tiles=76400 tile_reuse=27184 queued=0 ready=0 scored=16 attempted=9 accepted=7 draft_ms=84.0149 depth=4 auto_depth=true cache=false proposed=8,1,0,0 kept=7,0,0,0 prefetch=0 useful=0 times=[(928.2879, 1, 0, 0), (110.80079999999992, 1, 1, 1), (69.36640000000006, 1, 0, 0), (108.84359999999992, 1, 1, 1), (82.58169999999998, 1, 0, 0), (100.68230000000011, 1, 1, 1), (163.16659999999982, 1, 1, 1), (111.14150000000001, 1, 1, 1), (73.25420000000005, 1, 0, 0), (127.44569999999999, 1, 2, 1), (96.01039999999995, 1, 1, 1), (103.57530000000014, 1, 1, 0), (61.29719999999983, 1, 0, 0)]
+reuse_wave=9 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=9 pre_miss=346 pre_fuse=0 pre_wait=214.93620 pre_hot=9.29370 pre_moe=499.99200 pre_head=2.02370 pre_draft=0.00040 gen_miss=218 gen_fuse=0 gen_wait=121.56240 gen_hot=0.46050 gen_moe=530.76740 gen_head=41.15520 gen_draft=84.01450
+core=9 stage=pre calls=6 rows=22 snapshots=480 ple=9095100 mix_att=52130500 mix_ffn=49559300 lin_in=66621700 lin_out=41889600 prep=16628000 state=37575600 save=84268700 full_in=20474200 full_out=15869700 kv=6970300 rollback=0 head_dx=1892800
+core=9 stage=gen calls=12 rows=21 snapshots=270 ple=14228200 mix_att=101363000 mix_ffn=95700600 lin_in=108499200 lin_out=79458500 prep=18510400 state=35274600 save=25841800 full_in=34587500 full_out=28124700 kv=9118500 rollback=9800 head_dx=39172000
+overlap=9 stage=pre groups=134 hidden=4 delayed=0 span_ns=359781900 tail_ns=213565500
+hit_pair=9 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=9 stage=pre layers=240 hits=1478 cold=346 singles=37 parallel=0 checked=0 dense_ms=35.366300 hit_ms=172.870700 cold_ms=45.564200 single_ms=5.826100 read_ms=1120.476600
+overlap=9 stage=gen groups=166 hidden=12 delayed=0 span_ns=251459700 tail_ns=118757300
+hit_pair=9 stage=gen small=466 vectors=584 paired=0 verified=0 small_ms=62.562400
+moe=9 stage=gen layers=480 hits=2733 cold=218 singles=108 parallel=0 checked=0 dense_ms=62.738500 hit_ms=275.655100 cold_ms=39.530000 single_ms=18.984000 read_ms=344.889700
+peak_bytes=16544325632 rss_bytes=16273727488 faults=7870675 cpu_ms=113296
+done=9 input=38 output=20 stop=limit ttft=0.92828790 total=2.13645360 tokens=[111845, 96200, 96973, 98539, 96037, 101151, 98269, 3709, 98082, 95873, 134017, 96663, 102331, 143900, 3709, 98057, 95772, 112662, 122621, 101856]
+{"text":"月光从松枝间筛下来，碎成满地银白的鳞片，铺在脚下那条无人"}
+request=10 limit=16 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 623, 799, 11316, 11, 3069, 1503, 264, 33828, 1144, 43086, 30, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=10 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=10 quad_vectors=0 checked=false adaptive=true changes=0 caps=[0, 0, 9, 0] draft_probes=0 predict_ms=0.0000
+wave=10 lanes=1 first=1.17037850 last=2.47883110 decoded=15 shared=3402 decode_shared=1348 misses=1210 wait_ms=786.7806 moe_ms=1534.8550 jobs=8438 tiles=93856 tile_reuse=30080 queued=0 ready=0 scored=15 attempted=10 accepted=6 draft_ms=101.2153 depth=4 auto_depth=true cache=false proposed=5,4,1,0 kept=4,2,0,0 prefetch=0 useful=0 times=[(1170.3785, 1, 0, 0), (213.42369999999988, 1, 2, 0), (170.4886000000001, 1, 2, 1), (88.28680000000011, 1, 0, 0), (141.94020000000006, 1, 1, 1), (113.03039999999997, 1, 0, 0), (250.23369999999989, 1, 3, 2), (88.48119999999993, 1, 0, 0), (86.8948999999999, 1, 0, 0), (155.6731, 1, 2, 2)]
+reuse_wave=10 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=10 pre_miss=702 pre_fuse=0 pre_wait=510.48230 pre_hot=4.34830 pre_moe=809.30870 pre_head=2.43660 pre_draft=0.00060 gen_miss=508 gen_fuse=0 gen_wait=276.29830 gen_hot=0.45100 gen_moe=725.54630 gen_head=41.17220 gen_draft=101.21470
+core=10 stage=pre calls=5 rows=18 snapshots=390 ple=8643900 mix_att=40264200 mix_ffn=39016400 lin_in=58656900 lin_out=35757700 prep=14401900 state=29109600 save=74297400 full_in=17678500 full_out=12486200 kv=5402100 rollback=0 head_dx=2317000
+core=10 stage=gen calls=9 rows=19 snapshots=300 ple=12150100 mix_att=62012400 mix_ffn=59937600 lin_in=104440900 lin_out=61441900 prep=16857200 state=31571200 save=26717400 full_in=32847000 full_out=22388500 kv=8659900 rollback=24100 head_dx=39647800
+overlap=10 stage=pre groups=159 hidden=11 delayed=0 span_ns=695893400 tail_ns=508473100
+hit_pair=10 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=10 stage=pre layers=200 hits=1480 cold=702 singles=34 parallel=0 checked=0 dense_ms=32.730500 hit_ms=168.611000 cold_ms=72.388200 single_ms=5.721600 read_ms=3991.602200
+overlap=10 stage=gen groups=223 hidden=34 delayed=0 span_ns=523881300 tail_ns=273651300
+hit_pair=10 stage=gen small=109 vectors=110 paired=0 verified=0 small_ms=14.593600
+moe=10 stage=gen layers=360 hits=3176 cold=508 singles=94 parallel=0 checked=0 dense_ms=50.706700 hit_ms=306.402700 cold_ms=71.531800 single_ms=18.517300 read_ms=1492.385500
+peak_bytes=16664842240 rss_bytes=16394276864 faults=7982986 cpu_ms=127093
+done=10 input=34 output=16 stop=limit ttft=1.17037850 total=2.47883110 tokens=[32, 33828, 3749, 43086, 310, 5335, 1141, 67943, 4649, 1083, 8364, 1472, 37296, 11, 10377, 279]
+{"text":"A bicycle needs brakes to convert its kinetic energy into heat through friction, allowing the"}
+request=11 limit=12 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 97460, 97748, 96098, 96726, 97748, 95883, 3709, 96726, 97748, 96098, 96254, 97748, 95883, 3709, 101857, 96019, 107717, 10992, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=11 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=11 quad_vectors=0 checked=false adaptive=true changes=1 caps=[0, 0, 4, 0] draft_probes=0 predict_ms=0.0000
+wave=11 lanes=1 first=1.20419250 last=1.72501610 decoded=11 shared=4178 decode_shared=1125 misses=723 wait_ms=428.9638 moe_ms=986.0085 jobs=7342 tiles=62208 tile_reuse=29376 queued=0 ready=0 scored=9 attempted=7 accepted=7 draft_ms=38.7595 depth=4 auto_depth=true cache=false proposed=3,3,1,0 kept=3,3,1,0 prefetch=0 useful=0 times=[(1204.1925, 1, 0, 0), (71.38960000000006, 1, 0, 0), (131.19750000000008, 1, 2, 2), (141.85859999999994, 1, 2, 2), (176.37789999999987, 1, 3, 3)]
+reuse_wave=11 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=11 pre_miss=564 pre_fuse=0 pre_wait=335.25070 pre_hot=3.61810 pre_moe=726.13620 pre_head=3.31510 pre_draft=0.00050 gen_miss=159 gen_fuse=0 gen_wait=93.71310 gen_hot=1.93160 gen_moe=259.87230 gen_head=21.54040 gen_draft=38.75900
+core=11 stage=pre calls=6 rows=25 snapshots=570 ple=10524100 mix_att=54230900 mix_ffn=50864200 lin_in=76637700 lin_out=44167200 prep=19555900 state=43591600 save=97862700 full_in=21961500 full_out=16901600 kv=8143500 rollback=0 head_dx=2399800
+core=11 stage=gen calls=4 rows=11 snapshots=210 ple=6710300 mix_att=28585800 mix_ffn=29330400 lin_in=38267800 lin_out=26828400 prep=8460900 state=17188200 save=17130700 full_in=11913900 full_out=10927500 kv=4711700 rollback=0 head_dx=20587400
+overlap=11 stage=pre groups=179 hidden=29 delayed=0 span_ns=570969600 tail_ns=333502900
+hit_pair=11 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=11 stage=pre layers=240 hits=2198 cold=564 singles=43 parallel=0 checked=0 dense_ms=36.845600 hit_ms=250.440100 cold_ms=74.698400 single_ms=8.983600 read_ms=2271.082500
+overlap=11 stage=gen groups=92 hidden=15 delayed=0 span_ns=174565100 tail_ns=92538700
+hit_pair=11 stage=gen small=158 vectors=197 paired=0 verified=0 small_ms=26.662700
+moe=11 stage=gen layers=160 hits=967 cold=159 singles=43 parallel=0 checked=0 dense_ms=22.802400 hit_ms=106.835600 cold_ms=24.710700 single_ms=7.321400 read_ms=362.268300
+peak_bytes=16664846336 rss_bytes=16394358784 faults=8065733 cpu_ms=136640
+done=11 input=41 output=12 stop=limit ttft=1.20419250 total=1.72501610 tokens=[97149, 103998, 96875, 97016, 97074, 4960, 271, 12, 220, 97460, 97748, 835]
+{"text":"根据题目中的比较关系：\n\n- 蓝杯 >"}
+request=12 limit=20 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 96125, 112266, 96227, 96232, 96469, 97460, 96177, 97720, 96427, 3709, 97877, 97501, 96427, 122271, 96120, 1710, 99981, 97877, 98029, 144199, 111789, 95944, 96135, 10992, 129021, 99222, 1710, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=12 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=12 quad_vectors=0 checked=false adaptive=true changes=1 caps=[0, 0, 3, 7] draft_probes=0 predict_ms=0.0000
+wave=12 lanes=1 first=1.37818190 last=2.40199930 decoded=19 shared=5957 decode_shared=1391 misses=764 wait_ms=419.6750 moe_ms=1254.8401 jobs=11003 tiles=96192 tile_reuse=47632 queued=0 ready=0 scored=15 attempted=9 accepted=9 draft_ms=69.9868 depth=4 auto_depth=true cache=false proposed=5,2,2,0 kept=5,2,2,0 prefetch=0 useful=0 times=[(1378.1819, 1, 0, 0), (100.75579999999995, 1, 1, 1), (107.4866000000001, 1, 1, 1), (210.1324, 1, 3, 3), (76.125, 1, 0, 0), (70.75769999999993, 1, 0, 0), (68.34309999999988, 1, 0, 0), (144.54210000000023, 1, 3, 3), (93.09469999999997, 1, 1, 1), (70.61219999999979, 1, 0, 0), (81.96780000000015, 1, 0, 0)]
+reuse_wave=12 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=12 pre_miss=540 pre_fuse=0 pre_wait=276.33410 pre_hot=4.08720 pre_moe=779.26900 pre_head=2.31290 pre_draft=0.00030 gen_miss=224 gen_fuse=0 gen_wait=143.34090 gen_hot=5.12410 gen_moe=475.57110 gen_head=38.28070 gen_draft=69.98650
+core=12 stage=pre calls=8 rows=34 snapshots=780 ple=13227700 mix_att=71104800 mix_ffn=67348600 lin_in=101066700 lin_out=55305200 prep=25553600 state=57462300 save=108780600 full_in=28238000 full_out=24255600 kv=11262100 rollback=0 head_dx=2183200
+core=12 stage=gen calls=10 rows=19 snapshots=270 ple=11696100 mix_att=70233800 mix_ffn=66462600 lin_in=93187200 lin_out=64223100 prep=16077400 state=32247800 save=23967500 full_in=28151600 full_out=22711300 kv=9693700 rollback=0 head_dx=36912200
+overlap=12 stage=pre groups=231 hidden=39 delayed=0 span_ns=570478100 tail_ns=271878200
+hit_pair=12 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=12 stage=pre layers=320 hits=3033 cold=540 singles=64 parallel=0 checked=0 dense_ms=48.313500 hit_ms=332.365200 cold_ms=85.269500 single_ms=12.166800 read_ms=1576.232300
+overlap=12 stage=gen groups=130 hidden=16 delayed=0 span_ns=252655400 tail_ns=142438400
+hit_pair=12 stage=gen small=472 vectors=516 paired=0 verified=0 small_ms=70.972400
+moe=12 stage=gen layers=400 hits=2215 cold=224 singles=79 parallel=0 checked=0 dense_ms=44.345800 hit_ms=228.575600 cold_ms=34.957600 single_ms=13.169400 read_ms=607.451300
+peak_bytes=16675450880 rss_bytes=16404946944 faults=8151043 cpu_ms=153578
+done=12 input=50 output=20 stop=limit ttft=1.37818190 total=2.40199930 tokens=[2, 220, 99981, 97877, 220, 18, 220, 95840, 96427, 3709, 144199, 111789, 95944, 96135, 271, 550, 220, 99222, 9616, 123941]
+{"text":"# 至少摸 3 个球，才能保证有两个同色\n\n## 理由（抽屉"}
+request=13 limit=10 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 96604, 113536, 95761, 109700, 112111, 3709, 109700, 96311, 96389, 95761, 98484, 96370, 10992, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=13 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=13 quad_vectors=0 checked=false adaptive=true changes=2 caps=[1, 1, 3, 0] draft_probes=0 predict_ms=0.0000
+wave=13 lanes=1 first=0.84062960 last=1.33267540 decoded=9 shared=3715 decode_shared=1063 misses=429 wait_ms=247.3588 moe_ms=690.8183 jobs=6205 tiles=50816 tile_reuse=25984 queued=0 ready=0 scored=7 attempted=6 accepted=4 draft_ms=31.0579 depth=4 auto_depth=true cache=false proposed=4,2,0,0 kept=3,1,0,0 prefetch=0 useful=0 times=[(840.6296, 1, 0, 0), (110.48449999999998, 1, 2, 1), (117.80979999999997, 1, 2, 2), (83.7517000000001, 1, 1, 0), (110.9462000000001, 1, 1, 1), (69.05359999999993, 1, 0, 0)]
+reuse_wave=13 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=13 pre_miss=340 pre_fuse=0 pre_wait=195.33480 pre_hot=2.69090 pre_moe=473.55290 pre_head=2.32540 pre_draft=0.00040 gen_miss=89 gen_fuse=0 gen_wait=52.02400 gen_hot=1.40940 gen_moe=217.26540 gen_head=19.93830 gen_draft=31.05750
+core=13 stage=pre calls=5 rows=20 snapshots=450 ple=8155200 mix_att=41942000 mix_ffn=39855200 lin_in=55985400 lin_out=34458600 prep=14592900 state=32208100 save=78619100 full_in=16765000 full_out=13172400 kv=6011800 rollback=0 head_dx=2206400
+core=13 stage=gen calls=5 rows=11 snapshots=180 ple=6416300 mix_att=32965300 mix_ffn=33131900 lin_in=45081300 lin_out=32744200 prep=8774900 state=17803600 save=16079500 full_in=13477500 full_out=12319500 kv=4339600 rollback=9500 head_dx=19169300
+overlap=13 stage=pre groups=130 hidden=18 delayed=0 span_ns=352681800 tail_ns=194355200
+hit_pair=13 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=13 stage=pre layers=200 hits=1670 cold=340 singles=37 parallel=0 checked=0 dense_ms=28.042800 hit_ms=183.910800 cold_ms=46.037600 single_ms=6.657200 read_ms=1143.559800
+overlap=13 stage=gen groups=72 hidden=3 delayed=0 span_ns=104393300 tail_ns=50928300
+hit_pair=13 stage=gen small=217 vectors=317 paired=0 verified=0 small_ms=34.261900
+moe=13 stage=gen layers=200 hits=1077 cold=89 singles=55 parallel=0 checked=0 dense_ms=25.627300 hit_ms=113.674200 cold_ms=13.881700 single_ms=8.426600 read_ms=136.117400
+peak_bytes=16681488384 rss_bytes=16410640384 faults=8235900 cpu_ms=162046
+done=13 input=36 output=10 stop=limit ttft=0.84062960 total=1.33267540 tokens=[550, 220, 114025, 97424, 271, 111124, 245342, 21, 96212, 16]
+{"text":"## 解题过程\n\n已知：**6月1"}
+request=14 limit=16 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 96237, 98620, 97660, 96052, 104176, 96476, 95997, 95840, 109225, 115162, 111387, 103934, 1710, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=14 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=14 quad_vectors=0 checked=false adaptive=true changes=2 caps=[1, 0, 5, 1] draft_probes=0 predict_ms=0.0000
+wave=14 lanes=1 first=0.88020970 last=1.62768070 decoded=15 shared=3642 decode_shared=1376 misses=534 wait_ms=329.3960 moe_ms=834.0959 jobs=7878 tiles=55312 tile_reuse=15920 queued=0 ready=0 scored=13 attempted=9 accepted=8 draft_ms=60.5707 depth=4 auto_depth=true cache=false proposed=5,3,1,0 kept=4,3,1,0 prefetch=0 useful=0 times=[(880.2097, 1, 0, 0), (104.56989999999999, 1, 1, 1), (118.92989999999992, 1, 2, 2), (126.64140000000002, 1, 2, 2), (71.58130000000007, 1, 0, 0), (175.65600000000003, 1, 3, 3), (90.36559999999993, 1, 1, 0), (59.72690000000003, 1, 0, 0)]
+reuse_wave=14 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=14 pre_miss=377 pre_fuse=0 pre_wait=236.58500 pre_hot=4.82050 pre_moe=500.64640 pre_head=2.31870 pre_draft=0.00040 gen_miss=157 gen_fuse=0 gen_wait=92.81100 gen_hot=1.72140 gen_moe=333.44950 gen_head=28.93590 gen_draft=60.57030
+core=14 stage=pre calls=5 rows=20 snapshots=450 ple=9849500 mix_att=43451100 mix_ffn=41268600 lin_in=58226200 lin_out=35582300 prep=14802900 state=32502400 save=79200500 full_in=16893600 full_out=13731200 kv=6448500 rollback=0 head_dx=2190200
+core=14 stage=gen calls=7 rows=16 snapshots=270 ple=12308500 mix_att=48049100 mix_ffn=45685500 lin_in=65872300 lin_out=46117800 prep=12844800 state=25388100 save=23247600 full_in=19361600 full_out=16889900 kv=6954900 rollback=3600 head_dx=27905200
+overlap=14 stage=pre groups=139 hidden=10 delayed=0 span_ns=388299800 tail_ns=234198400
+hit_pair=14 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=14 stage=pre layers=200 hits=1376 cold=377 singles=35 parallel=0 checked=0 dense_ms=28.847800 hit_ms=160.835500 cold_ms=49.783900 single_ms=5.665000 read_ms=1369.947000
+overlap=14 stage=gen groups=95 hidden=7 delayed=0 span_ns=173983900 tail_ns=91819700
+hit_pair=14 stage=gen small=325 vectors=371 paired=0 verified=0 small_ms=43.848900
+moe=14 stage=gen layers=280 hits=1547 cold=157 singles=51 parallel=0 checked=0 dense_ms=35.774500 hit_ms=162.370900 cold_ms=25.624300 single_ms=8.469300 read_ms=338.076200
+peak_bytes=16698290176 rss_bytes=16427798528 faults=8322967 cpu_ms=172500
+done=14 input=36 output=16 stop=limit ttft=0.88020970 total=1.62768070 tokens=[16, 13, 220, 97660, 96052, 100463, 95882, 3709, 121301, 100659, 198, 17, 13, 220, 127596, 104176]
+{"text":"1. 旧物焕新，邻里共享\n2. 好物交换"}
+request=15 limit=8 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 96373, 101875, 133670, 106646, 133270, 100784, 3709, 97989, 111229, 10992, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=15 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=15 quad_vectors=0 checked=false adaptive=true changes=0 caps=[0, 0, 3, 0] draft_probes=0 predict_ms=0.0000
+wave=15 lanes=1 first=0.74490110 last=1.11976250 decoded=7 shared=3029 decode_shared=990 misses=382 wait_ms=226.6906 moe_ms=581.8281 jobs=4971 tiles=38800 tile_reuse=19680 queued=0 ready=0 scored=6 attempted=5 accepted=4 draft_ms=27.8687 depth=4 auto_depth=true cache=false proposed=3,1,1,0 kept=3,1,0,0 prefetch=0 useful=0 times=[(744.9010999999999, 1, 0, 0), (84.82900000000004, 1, 1, 1), (129.6488, 1, 3, 2), (160.38359999999997, 1, 1, 1)]
+reuse_wave=15 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=15 pre_miss=282 pre_fuse=0 pre_wait=157.54440 pre_hot=4.21170 pre_moe=403.24900 pre_head=1.99900 pre_draft=0.00040 gen_miss=100 gen_fuse=0 gen_wait=69.14620 gen_hot=0.98100 gen_moe=178.57910 gen_head=21.07330 gen_draft=27.86830
+core=15 stage=pre calls=5 rows=17 snapshots=360 ple=7633300 mix_att=39495600 mix_ffn=38552000 lin_in=53264500 lin_out=33538700 prep=13040500 state=28272000 save=70326200 full_in=15342300 full_out=12928400 kv=5052200 rollback=0 head_dx=1869600
+core=15 stage=gen calls=3 rows=8 snapshots=150 ple=4333600 mix_att=20116500 mix_ffn=20647200 lin_in=28673900 lin_out=20158000 prep=6338400 state=12824000 save=13156900 full_in=9800300 full_out=7744700 kv=3107500 rollback=2900 head_dx=20568700
+overlap=15 stage=pre groups=111 hidden=15 delayed=0 span_ns=293113800 tail_ns=156658900
+hit_pair=15 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=15 stage=pre layers=200 hits=1465 cold=282 singles=35 parallel=0 checked=0 dense_ms=25.991000 hit_ms=163.041900 cold_ms=36.444500 single_ms=5.702400 read_ms=915.269900
+overlap=15 stage=gen groups=51 hidden=3 delayed=0 span_ns=110724700 tail_ns=68155600
+hit_pair=15 stage=gen small=158 vectors=241 paired=0 verified=0 small_ms=27.182200
+moe=15 stage=gen layers=120 hits=578 cold=100 singles=18 parallel=0 checked=0 dense_ms=16.728100 hit_ms=69.783700 cold_ms=14.717700 single_ms=2.710900 read_ms=260.439300
+peak_bytes=16705134592 rss_bytes=16434106368 faults=8407301 cpu_ms=179859
+done=15 input=33 output=8 stop=limit ttft=0.74490110 total=1.11976250 tokens=[550, 220, 97792, 97424, 271, 13682, 59, 35790]
+{"text":"## 计算过程\n\n$$\\frac"}
+request=16 limit=8 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 96487, 110854, 95865, 101601, 95847, 99980, 98179, 10992, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=16 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=16 quad_vectors=0 checked=false adaptive=true changes=0 caps=[0, 0, 3, 0] draft_probes=0 predict_ms=0.0000
+wave=16 lanes=1 first=0.74225960 last=1.08340690 decoded=7 shared=2651 decode_shared=793 misses=408 wait_ms=258.6993 moe_ms=582.5886 jobs=4709 tiles=33680 tile_reuse=16320 queued=0 ready=0 scored=6 attempted=5 accepted=4 draft_ms=27.2737 depth=4 auto_depth=true cache=false proposed=3,2,0,0 kept=3,1,0,0 prefetch=0 useful=0 times=[(742.2596, 1, 0, 0), (113.58950000000002, 1, 2, 1), (103.74909999999993, 1, 1, 1), (123.80869999999999, 1, 2, 2)]
+reuse_wave=16 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=16 pre_miss=335 pre_fuse=0 pre_wait=225.24460 pre_hot=5.68410 pre_moe=433.95140 pre_head=2.58040 pre_draft=0.00040 gen_miss=73 gen_fuse=0 gen_wait=33.45470 gen_hot=1.11820 gen_moe=148.63720 gen_head=14.38900 gen_draft=27.27330
+core=16 stage=pre calls=4 rows=15 snapshots=330 ple=5947300 mix_att=34696000 mix_ffn=31676100 lin_in=46889100 lin_out=28662200 prep=11241700 state=24716900 save=68678200 full_in=13251500 full_out=9858000 kv=4051300 rollback=0 head_dx=2437700
+core=16 stage=gen calls=3 rows=8 snapshots=150 ple=6646900 mix_att=23412900 mix_ffn=20259200 lin_in=28152400 lin_out=20543000 prep=6155500 state=12934700 save=13573600 full_in=8715800 full_out=7345000 kv=2677000 rollback=4000 head_dx=13846600
+overlap=16 stage=pre groups=115 hidden=12 delayed=0 span_ns=344849500 tail_ns=224148700
+hit_pair=16 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=16 stage=pre layers=160 hits=978 cold=335 singles=40 parallel=0 checked=0 dense_ms=23.810900 hit_ms=117.797800 cold_ms=45.782600 single_ms=7.258700 read_ms=1476.162700
+overlap=16 stage=gen groups=57 hidden=5 delayed=0 span_ns=83690900 tail_ns=33036200
+hit_pair=16 stage=gen small=104 vectors=143 paired=0 verified=0 small_ms=15.669600
+moe=16 stage=gen layers=120 hits=719 cold=73 singles=42 parallel=0 checked=0 dense_ms=18.851600 hit_ms=75.762100 cold_ms=12.158600 single_ms=7.257400 read_ms=114.653100
+peak_bytes=16705134592 rss_bytes=16433950720 faults=8490068 cpu_ms=185578
+done=16 input=31 output=8 stop=limit ttft=0.74225960 total=1.08340690 tokens=[2, 220, 96487, 110854, 95865, 3709, 101601, 96849]
+{"text":"# 没有介质时，声音不能"}
+request=17 limit=20 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 108543, 96373, 96784, 114672, 114756, 102614, 96074, 124213, 1710, 110334, 101686, 98015, 127646, 96011, 99709, 115795, 1710, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=17 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=17 quad_vectors=0 checked=false adaptive=true changes=3 caps=[3, 3, 5, 0] draft_probes=0 predict_ms=0.0000
+wave=17 lanes=1 first=1.09429630 last=2.26722400 decoded=19 shared=4313 decode_shared=1521 misses=668 wait_ms=411.9010 moe_ms=1105.9515 jobs=10087 tiles=74976 tile_reuse=25648 queued=0 ready=0 scored=17 attempted=10 accepted=8 draft_ms=87.4704 depth=4 auto_depth=true cache=false proposed=8,2,0,0 kept=6,2,0,0 prefetch=0 useful=0 times=[(1094.2963, 1, 0, 0), (113.53610000000015, 1, 1, 1), (115.75919999999984, 1, 1, 0), (67.37200000000021, 1, 0, 0), (89.62979999999999, 1, 1, 0), (90.19999999999983, 1, 1, 1), (98.23350000000008, 1, 1, 1), (120.66719999999998, 1, 1, 1), (128.90730000000005, 1, 2, 2), (73.76359999999993, 1, 0, 0), (157.94549999999984, 1, 2, 2), (116.91350000000034, 1, 0, 0)]
+reuse_wave=17 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=17 pre_miss=469 pre_fuse=0 pre_wait=289.91520 pre_hot=6.28200 pre_moe=625.01460 pre_head=1.94510 pre_draft=0.00040 gen_miss=199 gen_fuse=0 gen_wait=121.98580 gen_hot=3.75260 gen_moe=480.93690 gen_head=39.11630 gen_draft=87.47000
+core=17 stage=pre calls=6 rows=24 snapshots=540 ple=9500100 mix_att=68043500 mix_ffn=52002600 lin_in=72186300 lin_out=42756600 prep=18017400 state=41281900 save=86714500 full_in=21419900 full_out=18552900 kv=7884100 rollback=0 head_dx=1819400
+core=17 stage=gen calls=11 rows=21 snapshots=300 ple=19079700 mix_att=109547500 mix_ffn=99967300 lin_in=104691700 lin_out=73750400 prep=18510100 state=41079700 save=29127100 full_in=31146700 full_out=27152900 kv=9886500 rollback=11900 head_dx=37493600
+overlap=17 stage=pre groups=172 hidden=19 delayed=0 span_ns=484574600 tail_ns=286563400
+hit_pair=17 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=17 stage=pre layers=240 hits=1781 cold=469 singles=48 parallel=0 checked=0 dense_ms=38.691500 hit_ms=205.542900 cold_ms=61.319400 single_ms=8.903900 read_ms=1656.312300
+overlap=17 stage=gen groups=133 hidden=10 delayed=0 span_ns=221729000 tail_ns=119308000
+hit_pair=17 stage=gen small=492 vectors=556 paired=0 verified=0 small_ms=73.524200
+moe=17 stage=gen layers=440 hits=2237 cold=199 singles=85 parallel=0 checked=0 dense_ms=60.598200 hit_ms=239.843600 cold_ms=31.686700 single_ms=15.930100 read_ms=392.285300
+peak_bytes=16712216576 rss_bytes=16445353984 faults=8574756 cpu_ms=199921
+done=17 input=40 output=20 stop=limit ttft=1.09429630 total=2.26722400 tokens=[2, 220, 96495, 124213, 97476, 115124, 101686, 96845, 271, 550, 220, 16, 13, 220, 131248, 118947, 97010, 9616, 3926, 220]
+{"text":"# 免钻孔挂画的两种方法\n\n## 1. 无痕魔力贴（Command "}
+request=18 limit=8 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 29292, 220, 96067, 2343, 482, 365, 272, 837, 220, 99488, 98425, 10992, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=18 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=18 quad_vectors=0 checked=false adaptive=true changes=2 caps=[1, 1, 3, 0] draft_probes=0 predict_ms=0.0000
+wave=18 lanes=1 first=1.20708390 last=1.79176500 decoded=7 shared=3115 decode_shared=854 misses=832 wait_ms=573.7967 moe_ms=1100.2446 jobs=6485 tiles=58880 tile_reuse=24832 queued=0 ready=0 scored=8 attempted=6 accepted=2 draft_ms=37.5874 depth=4 auto_depth=true cache=false proposed=3,2,1,0 kept=2,0,0,0 prefetch=0 useful=0 times=[(1207.0839, 1, 0, 0), (68.68570000000007, 1, 0, 0), (132.79209999999986, 1, 2, 1), (223.96379999999994, 1, 3, 0), (99.4807000000002, 1, 1, 1), (59.7588, 1, 0, 0)]
+reuse_wave=18 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=18 pre_miss=674 pre_fuse=0 pre_wait=475.69470 pre_hot=2.20970 pre_moe=804.82980 pre_head=1.99080 pre_draft=0.00060 gen_miss=158 gen_fuse=0 gen_wait=98.10200 gen_hot=3.04130 gen_moe=295.41480 gen_head=22.23020 gen_draft=37.58680
+core=18 stage=pre calls=5 rows=19 snapshots=420 ple=8208700 mix_att=59301100 mix_ffn=42337000 lin_in=64352500 lin_out=38006200 prep=14906200 state=33409700 save=76017600 full_in=18823800 full_out=13316700 kv=5720800 rollback=0 head_dx=1860900
+core=18 stage=gen calls=5 rows=11 snapshots=180 ple=7418900 mix_att=34138100 mix_ffn=32391200 lin_in=46114700 lin_out=33915900 prep=9114700 state=17566600 save=16233500 full_in=15689900 full_out=11973200 kv=4194300 rollback=12600 head_dx=21465100
+overlap=18 stage=pre groups=151 hidden=18 delayed=0 span_ns=673409200 tail_ns=473225300
+hit_pair=18 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=18 stage=pre layers=200 hits=1607 cold=674 singles=35 parallel=0 checked=0 dense_ms=36.352100 hit_ms=188.894200 cold_ms=79.946700 single_ms=6.428400 read_ms=3942.855300
+overlap=18 stage=gen groups=73 hidden=12 delayed=0 span_ns=168472900 tail_ns=94154000
+hit_pair=18 stage=gen small=208 vectors=227 paired=0 verified=0 small_ms=31.530100
+moe=18 stage=gen layers=200 hits=1241 cold=158 singles=35 parallel=0 checked=0 dense_ms=25.177400 hit_ms=131.205100 cold_ms=26.464000 single_ms=6.678200 read_ms=477.772000
+peak_bytes=16712216576 rss_bytes=16440774656 faults=8657347 cpu_ms=210109
+done=18 input=35 output=8 stop=limit ttft=1.20708390 total=1.79176500 tokens=[550, 220, 97989, 245342, 19, 332, 271, 71093]
+{"text":"## 结果：**4**\n\n```"}
+request=19 limit=16 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 96200, 114429, 108883, 132316, 112223, 135019, 98723, 3709, 133575, 108883, 96311, 96680, 121291, 102094, 10992, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=19 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=19 quad_vectors=0 checked=false adaptive=true changes=3 caps=[1, 1, 6, 0] draft_probes=0 predict_ms=0.0000
+wave=19 lanes=1 first=1.00286740 last=1.85652990 decoded=15 shared=4127 decode_shared=1462 misses=566 wait_ms=326.8789 moe_ms=942.6201 jobs=8353 tiles=69872 tile_reuse=29328 queued=0 ready=0 scored=13 attempted=9 accepted=7 draft_ms=60.5015 depth=4 auto_depth=true cache=false proposed=7,2,0,0 kept=6,1,0,0 prefetch=0 useful=0 times=[(1002.8674, 1, 0, 0), (100.12400000000011, 1, 1, 1), (118.81629999999998, 1, 2, 0), (90.26479999999992, 1, 1, 1), (125.61810000000007, 1, 2, 2), (117.02550000000001, 1, 1, 1), (85.53499999999991, 1, 0, 0), (105.21219999999998, 1, 1, 1), (111.06660000000002, 1, 1, 1)]
+reuse_wave=19 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=19 pre_miss=400 pre_fuse=0 pre_wait=238.18810 pre_hot=6.88290 pre_moe=564.44120 pre_head=1.95710 pre_draft=0.00030 gen_miss=166 gen_fuse=0 gen_wait=88.69080 gen_hot=2.96490 gen_moe=378.17890 gen_head=31.06540 gen_draft=60.50120
+core=19 stage=pre calls=6 rows=22 snapshots=480 ple=11213100 mix_att=54495000 mix_ffn=47313100 lin_in=68097800 lin_out=42402900 prep=16905100 state=38257100 save=86971300 full_in=20516600 full_out=15880800 kv=7057800 rollback=0 head_dx=1839700
+core=19 stage=gen calls=8 rows=17 snapshots=270 ple=10111200 mix_att=68660900 mix_ffn=52281300 lin_in=77152300 lin_out=52981800 prep=14652800 state=27918700 save=26405000 full_in=21717400 full_out=23538700 kv=7412700 rollback=6700 head_dx=29868700
+overlap=19 stage=pre groups=145 hidden=28 delayed=0 span_ns=421669900 tail_ns=236900900
+hit_pair=19 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=19 stage=pre layers=240 hits=1962 cold=400 singles=43 parallel=0 checked=0 dense_ms=32.926000 hit_ms=214.884000 cold_ms=51.137300 single_ms=8.081900 read_ms=1405.917100
+overlap=19 stage=gen groups=119 hidden=17 delayed=0 span_ns=184664300 tail_ns=83289300
+hit_pair=19 stage=gen small=371 vectors=490 paired=0 verified=0 small_ms=58.816600
+moe=19 stage=gen layers=320 hits=1839 cold=166 singles=75 parallel=0 checked=0 dense_ms=44.057200 hit_ms=196.273500 cold_ms=28.441100 single_ms=13.493100 read_ms=277.877000
+peak_bytes=16715440128 rss_bytes=16448188416 faults=8741170 cpu_ms=221953
+done=19 input=38 output=16 stop=limit ttft=1.00286740 total=1.85652990 tokens=[2, 220, 114025, 100079, 271, 96200, 114429, 108883, 132316, 3709, 97125, 98587, 95759, 2972, 18, 96470]
+{"text":"# 解题思路\n\n从一楼走到四楼，实际爬了 **3层"}
+request=20 limit=8 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 22365, 11247, 369, 3750, 364, 1141, 19845, 23769, 30, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=20 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=20 quad_vectors=0 checked=false adaptive=true changes=1 caps=[0, 0, 2, 1] draft_probes=0 predict_ms=0.0000
+wave=20 lanes=1 first=1.11885670 last=1.61721830 decoded=7 shared=2682 decode_shared=644 misses=959 wait_ms=687.7396 moe_ms=1103.0043 jobs=4678 tiles=48432 tile_reuse=23536 queued=0 ready=0 scored=5 attempted=4 accepted=4 draft_ms=28.7619 depth=4 auto_depth=true cache=false proposed=2,1,1,0 kept=2,1,1,0 prefetch=0 useful=0 times=[(1118.8567, 1, 0, 0), (74.07980000000003, 1, 0, 0), (280.6077, 1, 3, 3), (143.67409999999992, 1, 1, 1)]
+reuse_wave=20 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=20 pre_miss=712 pre_fuse=0 pre_wait=521.15010 pre_hot=1.64950 pre_moe=792.35100 pre_head=2.43120 pre_draft=0.00030 gen_miss=247 gen_fuse=0 gen_wait=166.58950 gen_hot=0.99320 gen_moe=310.65330 gen_head=15.79020 gen_draft=28.76160
+core=20 stage=pre calls=4 rows=16 snapshots=360 ple=6827100 mix_att=36844300 mix_ffn=33298800 lin_in=49318500 lin_out=27815300 prep=12469200 state=29132700 save=74171500 full_in=16414000 full_out=10856600 kv=5171900 rollback=0 head_dx=2308400
+core=20 stage=gen calls=3 rows=7 snapshots=120 ple=4114600 mix_att=20673400 mix_ffn=18570500 lin_in=32111400 lin_out=19706000 prep=5904000 state=11079800 save=11040400 full_in=10108900 full_out=6809800 kv=2508200 rollback=0 head_dx=15331100
+overlap=20 stage=pre groups=139 hidden=9 delayed=0 span_ns=693358300 tail_ns=519244700
+hit_pair=20 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=20 stage=pre layers=160 hits=1216 cold=712 singles=19 parallel=0 checked=0 dense_ms=27.722700 hit_ms=147.827500 cold_ms=75.320200 single_ms=3.589400 read_ms=4365.328300
+overlap=20 stage=gen groups=77 hidden=4 delayed=0 span_ns=247410300 tail_ns=165439400
+hit_pair=20 stage=gen small=63 vectors=77 paired=0 verified=0 small_ms=10.351100
+moe=20 stage=gen layers=120 hits=852 cold=247 singles=24 parallel=0 checked=0 dense_ms=17.010300 hit_ms=89.301800 cold_ms=28.950800 single_ms=4.503300 read_ms=1120.458300
+peak_bytes=16735145984 rss_bytes=16464134144 faults=8828774 cpu_ms=228906
+done=20 input=32 output=8 stop=limit ttft=1.11885670 total=1.61721830 tokens=[332, 33725, 392, 332, 369, 279, 11247, 1379]
+{"text":"**Saturn** is the planet most"}
+request=21 limit=20 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 95826, 110827, 98295, 97294, 95813, 102027, 96619, 3709, 98832, 96373, 104737, 103855, 97792, 97989, 116317, 111734, 95825, 99976, 97900, 1710, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=21 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=21 quad_vectors=0 checked=false adaptive=true changes=5 caps=[4, 2, 6, 0] draft_probes=0 predict_ms=0.0000
+wave=21 lanes=1 first=1.44403000 last=2.66011290 decoded=19 shared=4562 decode_shared=1265 misses=980 wait_ms=650.3449 moe_ms=1474.2498 jobs=10798 tiles=90816 tile_reuse=27936 queued=0 ready=0 scored=15 attempted=9 accepted=7 draft_ms=69.4204 depth=4 auto_depth=true cache=false proposed=7,2,0,0 kept=5,2,0,0 prefetch=0 useful=0 times=[(1444.03, 1, 0, 0), (77.8852000000001, 1, 0, 0), (109.97289999999981, 1, 1, 0), (78.29220000000015, 1, 0, 0), (101.95330000000014, 1, 1, 1), (111.93719999999985, 1, 1, 0), (74.55990000000013, 1, 0, 0), (103.67900000000007, 1, 1, 1), (154.56439999999992, 1, 2, 2), (122.72559999999987, 1, 1, 1), (125.54230000000021, 1, 2, 2), (73.24479999999988, 1, 0, 0), (81.72610000000003, 1, 0, 0)]
+reuse_wave=21 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=21 pre_miss=683 pre_fuse=0 pre_wait=480.92840 pre_hot=18.97410 pre_moe=884.81090 pre_head=2.35190 pre_draft=0.00040 gen_miss=297 gen_fuse=0 gen_wait=169.41650 gen_hot=2.74320 gen_moe=589.43890 gen_head=41.02250 gen_draft=69.42000
+core=21 stage=pre calls=7 rows=27 snapshots=600 ple=11362800 mix_att=77911400 mix_ffn=58537000 lin_in=99948900 lin_out=50440800 prep=21257200 state=48240400 save=96193200 full_in=30659000 full_out=23038400 kv=9099500 rollback=0 head_dx=2234100
+core=21 stage=gen calls=12 rows=21 snapshots=270 ple=15422700 mix_att=84420300 mix_ffn=77845700 lin_in=109895800 lin_out=78271000 prep=17906500 state=35277300 save=25186300 full_in=34001700 full_out=26408300 kv=10103000 rollback=10800 head_dx=39270200
+overlap=21 stage=pre groups=199 hidden=14 delayed=0 span_ns=707356400 tail_ns=476899700
+hit_pair=21 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=21 stage=pre layers=280 hits=1873 cold=683 singles=45 parallel=0 checked=0 dense_ms=46.333900 hit_ms=222.586800 cold_ms=87.295700 single_ms=8.133500 read_ms=2947.732300
+overlap=21 stage=gen groups=205 hidden=17 delayed=0 span_ns=331672400 tail_ns=166598900
+hit_pair=21 stage=gen small=445 vectors=496 paired=0 verified=0 small_ms=62.397000
+moe=21 stage=gen layers=480 hits=2823 cold=297 singles=127 parallel=0 checked=0 dense_ms=58.557900 hit_ms=285.320200 cold_ms=50.979200 single_ms=22.568100 read_ms=540.786300
+peak_bytes=16742547456 rss_bytes=16475529216 faults=8913460 cpu_ms=242812
+done=21 input=43 output=20 stop=limit ttft=1.44403000 total=2.66011290 tokens=[96789, 111734, 96373, 132737, 97792, 97989, 97322, 95759, 1, 95996, 96494, 1, 3709, 110012, 112518, 95865, 96988, 96284, 95963, 98046]
+{"text":"因为缓存把昂贵的计算结果存在了\"手边\"，下次用到时直接取现成的"}
+request=22 limit=10 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 115594, 96589, 98735, 95865, 115019, 96791, 96203, 97235, 96407, 97424, 10992, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=22 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=22 quad_vectors=0 checked=false adaptive=true changes=3 caps=[1, 1, 2, 0] draft_probes=0 predict_ms=0.0000
+wave=22 lanes=1 first=0.74868690 last=1.20441400 decoded=9 shared=3611 decode_shared=1292 misses=338 wait_ms=191.2406 moe_ms=578.3069 jobs=5989 tiles=42640 tile_reuse=22208 queued=0 ready=0 scored=9 attempted=8 accepted=5 draft_ms=38.1402 depth=4 auto_depth=true cache=false proposed=4,3,1,0 kept=3,2,0,0 prefetch=0 useful=0 times=[(748.6869, 1, 0, 0), (121.35339999999995, 1, 2, 2), (133.50300000000004, 1, 3, 0), (83.83059999999998, 1, 1, 1), (117.0401000000001, 1, 2, 2)]
+reuse_wave=22 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=22 pre_miss=266 pre_fuse=0 pre_wait=155.81200 pre_hot=5.13890 pre_moe=391.93250 pre_head=1.99590 pre_draft=0.00040 gen_miss=72 gen_fuse=0 gen_wait=35.42860 gen_hot=1.47070 gen_moe=186.37440 gen_head=22.04240 gen_draft=38.13980
+core=22 stage=pre calls=5 rows=18 snapshots=390 ple=7613000 mix_att=40025200 mix_ffn=39292700 lin_in=55559700 lin_out=34206900 prep=13427500 state=30518200 save=76369200 full_in=15598100 full_out=12612700 kv=5387800 rollback=0 head_dx=1841900
+core=22 stage=gen calls=4 rows=12 snapshots=240 ple=7182200 mix_att=32134100 mix_ffn=28205100 lin_in=38514200 lin_out=27149400 prep=9136500 state=19536900 save=20944000 full_in=11388600 full_out=9855100 kv=4327500 rollback=10000 head_dx=21131300
+overlap=22 stage=pre groups=120 hidden=18 delayed=0 span_ns=280313300 tail_ns=154926200
+hit_pair=22 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=22 stage=pre layers=200 hits=1285 cold=266 singles=51 parallel=0 checked=0 dense_ms=26.591900 hit_ms=150.288900 cold_ms=37.584100 single_ms=8.615900 read_ms=785.089400
+overlap=22 stage=gen groups=52 hidden=5 delayed=0 span_ns=82777300 tail_ns=34900700
+hit_pair=22 stage=gen small=113 vectors=180 paired=0 verified=0 small_ms=16.896000
+moe=22 stage=gen layers=160 hits=1042 cold=72 singles=33 parallel=0 checked=0 dense_ms=21.999600 hit_ms=105.429000 cold_ms=11.366700 single_ms=5.364000 read_ms=124.721900
+peak_bytes=16742547456 rss_bytes=16474570752 faults=8996043 cpu_ms=250484
+done=22 input=34 output=10 stop=limit ttft=0.74868690 total=1.20441400 tokens=[2, 220, 115594, 96791, 96203, 97235, 332, 96202, 97130, 9616]
+{"text":"# 蜜蜂帮助花完成**传粉（"}
+request=23 limit=20 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 7734, 264, 2716, 5020, 9859, 264, 9281, 310, 2919, 821, 64819, 1345, 353, 1044, 3023, 13, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=23 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=23 quad_vectors=0 checked=false adaptive=true changes=3 caps=[1, 1, 8, 0] draft_probes=0 predict_ms=0.0000
+wave=23 lanes=1 first=1.23521240 last=2.58393160 decoded=19 shared=4865 decode_shared=2169 misses=1154 wait_ms=731.0137 moe_ms=1524.9771 jobs=9855 tiles=94512 tile_reuse=33792 queued=0 ready=0 scored=18 attempted=13 accepted=9 draft_ms=85.2798 depth=4 auto_depth=true cache=false proposed=7,5,1,0 kept=6,3,0,0 prefetch=0 useful=0 times=[(1235.2124, 1, 0, 0), (84.719, 1, 0, 0), (232.99760000000003, 1, 3, 2), (147.4913, 1, 2, 2), (188.3724, 1, 2, 0), (109.26559999999985, 1, 1, 1), (116.06890000000014, 1, 2, 2), (95.22589999999997, 1, 0, 0), (83.89330000000017, 1, 0, 0), (170.37140000000005, 1, 2, 1), (120.31379999999992, 1, 1, 1)]
+reuse_wave=23 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=23 pre_miss=653 pre_fuse=0 pre_wait=420.48830 pre_hot=4.10700 pre_moe=787.79950 pre_head=2.39890 pre_draft=0.00050 gen_miss=501 gen_fuse=0 gen_wait=310.52540 gen_hot=2.54700 gen_moe=737.17760 gen_head=46.59310 gen_draft=85.27930
+core=23 stage=pre calls=6 rows=23 snapshots=510 ple=9311600 mix_att=55061800 mix_ffn=49484400 lin_in=70205500 lin_out=42841600 prep=17390700 state=37527400 save=90759700 full_in=21415600 full_out=15431800 kv=7248900 rollback=0 head_dx=2286100
+core=23 stage=gen calls=10 rows=23 snapshots=390 ple=14368300 mix_att=70593800 mix_ffn=75350500 lin_in=96276500 lin_out=66570000 prep=18979000 state=36041300 save=33647300 full_in=29927400 full_out=26094900 kv=10241300 rollback=16900 head_dx=44952300
+overlap=23 stage=pre groups=175 hidden=11 delayed=0 span_ns=653107900 tail_ns=418563000
+hit_pair=23 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=23 stage=pre layers=240 hits=2088 cold=653 singles=38 parallel=0 checked=0 dense_ms=39.304200 hit_ms=229.598600 cold_ms=70.645500 single_ms=6.303100 read_ms=3238.531200
+overlap=23 stage=gen groups=223 hidden=28 delayed=0 span_ns=516993600 tail_ns=306784500
+hit_pair=23 stage=gen small=301 vectors=346 paired=0 verified=0 small_ms=42.988300
+moe=23 stage=gen layers=400 hits=2665 cold=501 singles=98 parallel=0 checked=0 dense_ms=58.005000 hit_ms=276.856600 cold_ms=65.505200 single_ms=17.045100 read_ms=1673.679500
+peak_bytes=16775573504 rss_bytes=16508776448 faults=9087216 cpu_ms=264703
+done=23 input=39 output=20 stop=limit ttft=1.23521240 total=2.58393160 tokens=[332, 5173, 220, 16, 64700, 271, 12675, 498, 85074, 579, 3855, 1089, 271, 40, 2688, 14081, 680, 314, 6092, 494]
+{"text":"**Option 1:**\n\nHi [Neighbor's Name],\n\nI'm heading out of town from"}
+request=24 limit=16 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 111642, 129607, 96487, 101505, 95915, 3709, 98832, 97385, 95762, 97841, 96631, 10992, 95826, 110827, 98682, 1710, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=24 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=24 quad_vectors=0 checked=false adaptive=true changes=4 caps=[3, 5, 3, 0] draft_probes=0 predict_ms=0.0000
+wave=24 lanes=1 first=0.96618410 last=2.04655320 decoded=15 shared=4836 decode_shared=1887 misses=585 wait_ms=356.6134 moe_ms=1032.0138 jobs=9244 tiles=78464 tile_reuse=35088 queued=0 ready=0 scored=16 attempted=10 accepted=4 draft_ms=70.4603 depth=4 auto_depth=true cache=false proposed=7,3,0,0 kept=4,0,0,0 prefetch=0 useful=0 times=[(966.1841, 1, 0, 0), (69.72310000000004, 1, 0, 0), (134.23969999999997, 1, 2, 1), (161.06620000000004, 1, 2, 1), (109.35610000000007, 1, 1, 1), (68.30979999999975, 1, 0, 0), (66.26160000000026, 1, 0, 0), (104.77340000000001, 1, 1, 0), (89.79569999999981, 1, 1, 1), (118.81410000000004, 1, 2, 0), (92.2772999999999, 1, 1, 0), (65.7521000000001, 1, 0, 0)]
+reuse_wave=24 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=24 pre_miss=367 pre_fuse=0 pre_wait=226.56990 pre_hot=9.06760 pre_moe=532.73910 pre_head=2.41670 pre_draft=0.00070 gen_miss=218 gen_fuse=0 gen_wait=130.04350 gen_hot=2.17650 gen_moe=499.27470 gen_head=40.92430 gen_draft=70.45960
+core=24 stage=pre calls=6 rows=23 snapshots=510 ple=9358200 mix_att=51716100 mix_ffn=48745000 lin_in=68673400 lin_out=43066700 prep=17258900 state=39097600 save=82701900 full_in=21559000 full_out=17165300 kv=7005600 rollback=0 head_dx=2285800
+core=24 stage=gen calls=11 rows=21 snapshots=300 ple=12906800 mix_att=71980400 mix_ffn=75120000 lin_in=95938600 lin_out=71117800 prep=17699300 state=33255200 save=25985800 full_in=30032200 full_out=25193200 kv=9144800 rollback=24000 head_dx=38988900
+overlap=24 stage=pre groups=147 hidden=17 delayed=0 span_ns=388203400 tail_ns=224251900
+hit_pair=24 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=24 stage=pre layers=240 hits=1687 cold=367 singles=47 parallel=0 checked=0 dense_ms=33.264900 hit_ms=191.963700 cold_ms=50.606500 single_ms=7.544500 read_ms=1262.125100
+overlap=24 stage=gen groups=142 hidden=18 delayed=0 span_ns=247001400 tail_ns=128239600
+hit_pair=24 stage=gen small=346 vectors=408 paired=0 verified=0 small_ms=48.867000
+moe=24 stage=gen layers=440 hits=2632 cold=218 singles=92 parallel=0 checked=0 dense_ms=53.761100 hit_ms=256.854800 cold_ms=35.830200 single_ms=16.437100 read_ms=486.434900
+peak_bytes=16779190272 rss_bytes=16511578112 faults=9170846 cpu_ms=278500
+done=24 input=39 output=16 stop=limit ttft=0.96618410 total=2.04655320 tokens=[111642, 95802, 112968, 128164, 95793, 96652, 100389, 95814, 104372, 5205, 122548, 103742, 113794, 96611, 97061, 3709]
+{"text":"毛巾上残留的水分和皮屑为细菌、霉菌提供了潮湿温床，"}
+request=25 limit=12 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 97203, 98077, 127366, 95865, 105664, 95772, 101857, 97795, 98288, 10992, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=25 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=25 quad_vectors=0 checked=false adaptive=true changes=2 caps=[1, 0, 3, 2] draft_probes=0 predict_ms=0.0000
+wave=25 lanes=1 first=0.87949200 last=1.46577090 decoded=11 shared=3129 decode_shared=1021 misses=524 wait_ms=349.7649 moe_ms=799.6389 jobs=6151 tiles=49424 tile_reuse=22048 queued=0 ready=0 scored=9 attempted=6 accepted=5 draft_ms=37.1648 depth=4 auto_depth=true cache=false proposed=4,1,1,0 kept=3,1,1,0 prefetch=0 useful=0 times=[(879.4920000000001, 1, 0, 0), (109.21429999999998, 1, 1, 1), (97.80100000000003, 1, 1, 1), (150.63899999999995, 1, 3, 3), (77.13649999999994, 1, 0, 0), (87.67440000000005, 1, 1, 0), (63.81369999999986, 1, 0, 0)]
+reuse_wave=25 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=25 pre_miss=410 pre_fuse=0 pre_wait=275.36480 pre_hot=5.62160 pre_moe=532.76660 pre_head=2.31410 pre_draft=0.00040 gen_miss=114 gen_fuse=0 gen_wait=74.40010 gen_hot=2.92780 gen_moe=266.87230 gen_head=21.83780 gen_draft=37.16440
+core=25 stage=pre calls=5 rows=17 snapshots=360 ple=7718400 mix_att=38628400 mix_ffn=39398200 lin_in=55241500 lin_out=33952200 prep=12851000 state=27451600 save=70875600 full_in=16786100 full_out=12478400 kv=5484900 rollback=0 head_dx=2197800
+core=25 stage=gen calls=6 rows=12 snapshots=180 ple=7796200 mix_att=42698500 mix_ffn=37675000 lin_in=53539000 lin_out=39092000 prep=9867200 state=18821900 save=16185900 full_in=16119100 full_out=13288100 kv=4559000 rollback=3400 head_dx=20979600
+overlap=25 stage=pre groups=125 hidden=12 delayed=0 span_ns=422050900 tail_ns=273695500
+hit_pair=25 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=25 stage=pre layers=200 hits=1337 cold=410 singles=32 parallel=0 checked=0 dense_ms=28.556300 hit_ms=155.371600 cold_ms=50.127500 single_ms=5.669400 read_ms=1826.037200
+overlap=25 stage=gen groups=82 hidden=3 delayed=0 span_ns=134926200 tail_ns=73733400
+hit_pair=25 stage=gen small=246 vectors=287 paired=0 verified=0 small_ms=38.836100
+moe=25 stage=gen layers=240 hits=1228 cold=114 singles=53 parallel=0 checked=0 dense_ms=28.757100 hit_ms=129.906700 cold_ms=18.392600 single_ms=8.949500 read_ms=207.025100
+peak_bytes=16779190272 rss_bytes=16526594048 faults=9253646 cpu_ms=288500
+done=25 input=33 output=12 stop=limit ttft=0.87949200 total=1.46577090 tokens=[550, 220, 97203, 98077, 105664, 99960, 97795, 271, 332, 97203, 118101, 99216]
+{"text":"## 钟摆动能最大的位置\n\n**钟摆在最低"}
+request=26 limit=16 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 103948, 97350, 95895, 97108, 110114, 96390, 97898, 101614, 3709, 108709, 105022, 97047, 96024, 96877, 131923, 10992, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=26 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=26 quad_vectors=0 checked=false adaptive=true changes=1 caps=[0, 0, 2, 3] draft_probes=0 predict_ms=0.0000
+wave=26 lanes=1 first=1.02920700 last=1.64655680 decoded=15 shared=4861 decode_shared=1774 misses=555 wait_ms=292.9533 moe_ms=854.7631 jobs=7299 tiles=66464 tile_reuse=40736 queued=0 ready=0 scored=13 attempted=10 accepted=10 draft_ms=58.7384 depth=4 auto_depth=true cache=false proposed=5,3,2,0 kept=5,3,2,0 prefetch=0 useful=0 times=[(1029.2069999999999, 1, 0, 0), (92.7753, 1, 1, 1), (143.9511, 1, 3, 3), (108.72649999999994, 1, 1, 1), (123.65270000000007, 1, 2, 2), (148.24419999999995, 1, 3, 3)]
+reuse_wave=26 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=26 pre_miss=436 pre_fuse=0 pre_wait=244.25730 pre_hot=2.56400 pre_moe=587.00330 pre_head=2.33710 pre_draft=0.00040 gen_miss=119 gen_fuse=0 gen_wait=48.69600 gen_hot=0.54040 gen_moe=267.75980 gen_head=26.68480 gen_draft=58.73800
+core=26 stage=pre calls=6 rows=23 snapshots=510 ple=9337000 mix_att=54293100 mix_ffn=48438900 lin_in=69806300 lin_out=41692800 prep=17150000 state=40127700 save=89039900 full_in=21051700 full_out=15945900 kv=7496100 rollback=0 head_dx=2194400
+core=26 stage=gen calls=5 rows=15 snapshots=300 ple=11875900 mix_att=36936800 mix_ffn=35612800 lin_in=49196000 lin_out=34847000 prep=11519400 state=24118500 save=26473800 full_in=14203800 full_out=12400100 kv=6124700 rollback=0 head_dx=25884600
+overlap=26 stage=pre groups=173 hidden=26 delayed=0 span_ns=454387700 tail_ns=241675900
+hit_pair=26 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=26 stage=pre layers=240 hits=1994 cold=436 singles=49 parallel=0 checked=0 dense_ms=36.279100 hit_ms=223.868400 cold_ms=58.254900 single_ms=8.966700 read_ms=1360.898100
+overlap=26 stage=gen groups=85 hidden=24 delayed=0 span_ns=136029200 tail_ns=47900200
+hit_pair=26 stage=gen small=121 vectors=177 paired=0 verified=0 small_ms=19.695300
+moe=26 stage=gen layers=200 hits=1605 cold=119 singles=54 parallel=0 checked=0 dense_ms=26.563600 hit_ms=157.933400 cold_ms=21.568100 single_ms=10.153900 read_ms=209.420500
+peak_bytes=16782499840 rss_bytes=16515440640 faults=9333300 cpu_ms=300140
+done=26 input=39 output=16 stop=limit ttft=1.02920700 total=1.64655680 tokens=[2, 220, 103948, 97350, 95895, 97108, 110114, 96390, 101614, 3709, 108709, 105022, 97047, 96024, 96877, 131923]
+{"text":"# 一张纸对折三次再展开，最多有多少块等大的长方形"}
+request=27 limit=10 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 26583, 359, 404, 279, 2081, 6, 1083, 8193, 13, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=27 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=27 quad_vectors=0 checked=false adaptive=true changes=1 caps=[0, 0, 2, 3] draft_probes=0 predict_ms=0.0000
+wave=27 lanes=1 first=1.07662590 last=1.86786680 decoded=9 shared=2506 decode_shared=673 misses=777 wait_ms=536.4226 moe_ms=1037.6154 jobs=5814 tiles=48000 tile_reuse=11952 queued=0 ready=0 scored=8 attempted=5 accepted=4 draft_ms=37.1324 depth=4 auto_depth=true cache=false proposed=3,1,1,0 kept=2,1,1,0 prefetch=0 useful=0 times=[(1076.6259, 1, 0, 0), (127.6778999999999, 1, 1, 0), (217.89980000000008, 1, 3, 3), (204.14219999999995, 1, 1, 1), (128.80530000000002, 1, 0, 0), (112.71570000000008, 1, 0, 0)]
+reuse_wave=27 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=27 pre_miss=482 pre_fuse=0 pre_wait=333.03900 pre_hot=4.29780 pre_moe=613.23220 pre_head=2.38260 pre_draft=0.00040 gen_miss=295 gen_fuse=0 gen_wait=203.38360 gen_hot=1.23640 gen_moe=424.38320 gen_head=42.37690 gen_draft=37.13200
+core=27 stage=pre calls=4 rows=16 snapshots=360 ple=7349200 mix_att=87831600 mix_ffn=38944800 lin_in=55888600 lin_out=41003500 prep=13927700 state=48724100 save=108215300 full_in=15768800 full_out=13921100 kv=5345100 rollback=0 head_dx=2272800
+core=27 stage=gen calls=5 rows=10 snapshots=150 ple=6712300 mix_att=59579900 mix_ffn=57186800 lin_in=50662700 lin_out=35189200 prep=10015100 state=16532300 save=14486100 full_in=17583400 full_out=14208000 kv=4276800 rollback=4700 head_dx=41613200
+overlap=27 stage=pre groups=120 hidden=7 delayed=0 span_ns=478282700 tail_ns=322534400
+hit_pair=27 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=27 stage=pre layers=160 hits=1154 cold=482 singles=23 parallel=0 checked=0 dense_ms=32.654700 hit_ms=146.143600 cold_ms=75.574700 single_ms=4.741800 read_ms=2538.882300
+overlap=27 stage=gen groups=124 hidden=5 delayed=0 span_ns=306814500 tail_ns=198784400
+hit_pair=27 stage=gen small=284 vectors=312 paired=0 verified=0 small_ms=46.744800
+moe=27 stage=gen layers=200 hits=1069 cold=295 singles=52 parallel=0 checked=0 dense_ms=29.107900 hit_ms=127.593300 cold_ms=49.045700 single_ms=9.862800 read_ms=1004.290600
+peak_bytes=16789049344 rss_bytes=16536899584 faults=9417797 cpu_ms=307375
+done=27 input=32 output=10 stop=limit ttft=1.07662590 total=1.86786680 tokens=[1, 18801, 279, 2081, 1, 628, 381, 23756, 1083, 8193]
+{"text":"\"Turn the page\" can be translated into Chinese"}
+request=28 limit=20 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 104975, 97260, 112228, 95936, 96063, 125132, 97150, 110496, 95872, 95936, 97744, 1710, 95826, 110827, 98295, 103995, 97988, 114698, 1710, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=28 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=28 quad_vectors=0 checked=false adaptive=true changes=3 caps=[1, 1, 9, 0] draft_probes=0 predict_ms=0.0000
+wave=28 lanes=1 first=1.05399700 last=2.02437720 decoded=19 shared=5370 decode_shared=1658 misses=418 wait_ms=236.0643 moe_ms=876.2189 jobs=9350 tiles=67312 tile_reuse=31360 queued=0 ready=0 scored=17 attempted=9 accepted=8 draft_ms=79.8473 depth=4 auto_depth=true cache=false proposed=7,2,0,0 kept=6,2,0,0 prefetch=0 useful=0 times=[(1053.997, 1, 0, 0), (65.83849999999991, 1, 0, 0), (93.59070000000003, 1, 1, 1), (76.57990000000004, 1, 0, 0), (92.03709999999998, 1, 1, 0), (82.65030000000007, 1, 1, 1), (121.17789999999995, 1, 2, 2), (90.02519999999991, 1, 1, 1), (116.29500000000004, 1, 2, 2), (67.33839999999991, 1, 0, 0), (99.21190000000024, 1, 1, 1), (65.63529999999984, 1, 0, 0)]
+reuse_wave=28 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=28 pre_miss=296 pre_fuse=0 pre_wait=159.98530 pre_hot=5.56250 pre_moe=480.45790 pre_head=2.41190 pre_draft=0.00040 gen_miss=122 gen_fuse=0 gen_wait=76.07900 gen_hot=6.60040 gen_moe=395.76100 gen_head=37.40060 gen_draft=79.84690
+core=28 stage=pre calls=6 rows=26 snapshots=600 ple=10010000 mix_att=81459300 mix_ffn=59401800 lin_in=76507900 lin_out=44213800 prep=19733100 state=52882000 save=114817400 full_in=22478000 full_out=44215600 kv=8136300 rollback=0 head_dx=2280300
+core=28 stage=gen calls=11 rows=20 snapshots=270 ple=13035300 mix_att=68661900 mix_ffn=68982900 lin_in=96269700 lin_out=72017300 prep=16947100 state=31783000 save=23914000 full_in=29354000 full_out=25203100 kv=9870400 rollback=4000 head_dx=35313600
+overlap=28 stage=pre groups=137 hidden=26 delayed=0 span_ns=314107700 tail_ns=155479200
+hit_pair=28 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=28 stage=pre layers=240 hits=1758 cold=296 singles=48 parallel=0 checked=0 dense_ms=35.814500 hit_ms=204.030900 cold_ms=50.901800 single_ms=9.378800 read_ms=851.219300
+overlap=28 stage=gen groups=100 hidden=6 delayed=0 span_ns=144941600 tail_ns=75192700
+hit_pair=28 stage=gen small=628 vectors=799 paired=0 verified=0 small_ms=90.846700
+moe=28 stage=gen layers=440 hits=2031 cold=122 singles=80 parallel=0 checked=0 dense_ms=52.357400 hit_ms=218.317200 cold_ms=21.477900 single_ms=13.281300 read_ms=189.899200
+peak_bytes=16789929984 rss_bytes=16522199040 faults=9497073 cpu_ms=319234
+done=28 input=42 output=20 stop=limit ttft=1.05399700 total=2.02437720 tokens=[332, 103995, 3709, 95933, 109498, 95982, 3709, 108754, 96200, 109371, 96067, 97048, 97501, 97260, 107738, 3709, 104179, 103721, 98854, 101650]
+{"text":"**小朋友，你想想看，夏天从冰箱里拿出的冰棍，外面是不是也会慢慢"}
+request=29 limit=8 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 95744, 109079, 96889, 95984, 95986, 109079, 96889, 103865, 130478, 10992, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=29 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=29 quad_vectors=0 checked=false adaptive=true changes=0 caps=[0, 0, 3, 0] draft_probes=0 predict_ms=0.0000
+wave=29 lanes=1 first=0.74170150 last=1.12624390 decoded=7 shared=2695 decode_shared=698 misses=392 wait_ms=218.1549 moe_ms=593.0953 jobs=4985 tiles=44544 tile_reuse=20144 queued=0 ready=0 scored=6 attempted=4 accepted=4 draft_ms=26.7755 depth=4 auto_depth=true cache=false proposed=2,2,0,0 kept=2,2,0,0 prefetch=0 useful=0 times=[(741.7015, 1, 0, 0), (125.83749999999993, 1, 2, 2), (177.56850000000014, 1, 2, 2), (81.13639999999988, 1, 0, 0)]
+reuse_wave=29 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=29 pre_miss=269 pre_fuse=0 pre_wait=144.71960 pre_hot=6.25050 pre_moe=394.43520 pre_head=2.01170 pre_draft=0.00030 gen_miss=123 gen_fuse=0 gen_wait=73.43530 gen_hot=0.26660 gen_moe=198.66010 gen_head=13.23650 gen_draft=26.77520
+core=29 stage=pre calls=5 rows=17 snapshots=360 ple=7523800 mix_att=42232100 mix_ffn=37094400 lin_in=54963400 lin_out=32849600 prep=13145200 state=27406600 save=70518100 full_in=16108500 full_out=13354000 kv=5170000 rollback=0 head_dx=1898100
+core=29 stage=gen calls=3 rows=7 snapshots=120 ple=4272100 mix_att=22488100 mix_ffn=20989900 lin_in=28844100 lin_out=20389200 prep=5709100 state=12963300 save=11198300 full_in=8802500 full_out=7120600 kv=2669300 rollback=0 head_dx=12732500
+overlap=29 stage=pre groups=106 hidden=18 delayed=0 span_ns=278228700 tail_ns=143501800
+hit_pair=29 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=29 stage=pre layers=200 hits=1553 cold=269 singles=32 parallel=0 checked=0 dense_ms=25.635300 hit_ms=167.952300 cold_ms=34.154000 single_ms=5.807700 read_ms=870.345700
+overlap=29 stage=gen groups=58 hidden=7 delayed=0 span_ns=126718700 tail_ns=72829000
+hit_pair=29 stage=gen small=68 vectors=76 paired=0 verified=0 small_ms=9.168900
+moe=29 stage=gen layers=120 hits=839 cold=123 singles=30 parallel=0 checked=0 dense_ms=17.666800 hit_ms=83.075500 cold_ms=17.318900 single_ms=5.663900 read_ms=377.481300
+peak_bytes=16789929984 rss_bytes=16536821760 faults=9579874 cpu_ms=326406
+done=29 input=33 output=8 stop=limit ttft=0.74170150 total=1.12624390 tokens=[95744, 109079, 96889, 283, 220, 17, 96227, 271]
+{"text":"一双手套 = 2只\n\n"}
+request=30 limit=16 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 96373, 2005, 113530, 107816, 97206, 100569, 96141, 828, 96332, 126176, 96017, 110814, 95726, 99162, 1710, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=30 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=30 quad_vectors=0 checked=false adaptive=true changes=4 caps=[4, 3, 3, 0] draft_probes=0 predict_ms=0.0000
+wave=30 lanes=1 first=0.90948190 last=2.08866940 decoded=15 shared=3923 decode_shared=1403 misses=508 wait_ms=314.4858 moe_ms=939.7101 jobs=8877 tiles=62096 tile_reuse=18784 queued=0 ready=0 scored=13 attempted=8 accepted=5 draft_ms=59.8081 depth=4 auto_depth=true cache=false proposed=8,0,0,0 kept=5,0,0,0 prefetch=0 useful=0 times=[(909.4819, 1, 0, 0), (100.44180000000014, 1, 1, 1), (120.10710000000002, 1, 0, 0), (146.30239999999995, 1, 1, 0), (149.94639999999993, 1, 1, 1), (100.39090000000006, 1, 1, 1), (97.58109999999998, 1, 1, 0), (77.29359999999997, 1, 0, 0), (133.00409999999997, 1, 1, 0), (118.06550000000016, 1, 1, 1), (136.05460000000002, 1, 1, 1)]
+reuse_wave=30 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=30 pre_miss=334 pre_fuse=0 pre_wait=196.47550 pre_hot=9.38050 pre_moe=484.47930 pre_head=2.31240 pre_draft=0.00050 gen_miss=174 gen_fuse=0 gen_wait=118.01030 gen_hot=6.74750 gen_moe=455.23080 gen_head=36.06290 gen_draft=59.80760
+core=30 stage=pre calls=6 rows=22 snapshots=480 ple=8424100 mix_att=50903200 mix_ffn=56245300 lin_in=66676700 lin_out=40877100 prep=16087600 state=35659900 save=82462500 full_in=19033100 full_out=15725700 kv=6414200 rollback=0 head_dx=2189700
+core=30 stage=gen calls=10 rows=18 snapshots=240 ple=13816000 mix_att=179593300 mix_ffn=96870100 lin_in=118378800 lin_out=68269800 prep=17325100 state=34974400 save=25568300 full_in=33982000 full_out=29110000 kv=8796000 rollback=12500 head_dx=33769800
+overlap=30 stage=pre groups=143 hidden=18 delayed=0 span_ns=352285600 tail_ns=194378200
+hit_pair=30 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=30 stage=pre layers=240 hits=1600 cold=334 singles=45 parallel=0 checked=0 dense_ms=31.512000 hit_ms=180.164600 cold_ms=46.898900 single_ms=7.560800 read_ms=998.472000
+overlap=30 stage=gen groups=125 hidden=10 delayed=0 span_ns=200492100 tail_ns=103521800
+hit_pair=30 stage=gen small=591 vectors=730 paired=0 verified=0 small_ms=92.662700
+moe=30 stage=gen layers=400 hits=1773 cold=174 singles=75 parallel=0 checked=0 dense_ms=62.366500 hit_ms=208.532700 cold_ms=33.291000 single_ms=15.219000 read_ms=309.861600
+peak_bytes=16789929984 rss_bytes=16536797184 faults=9658587 cpu_ms=338531
+done=30 input=38 output=16 stop=limit ttft=0.90948190 total=2.08866940 tokens=[16, 13, 2972, 100850, 104716, 3709, 100569, 96141, 97456, 97206, 102893, 20565, 332, 271, 17, 13]
+{"text":"1. **轻轻就好，玻璃门怕靠哦～**\n\n2."}
+request=31 limit=16 ids=[248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 102427, 96282, 96470, 96186, 99243, 100044, 3709, 96822, 98952, 100044, 114084, 95822, 96370, 96470, 10992, 115992, 96525, 96102, 1710, 248046, 198, 248045, 74455, 198, 248068, 248069]
+schedule=31 lanes=1 policy=Auto wide_at=8 threads=10 cold=Off pinned_threads=true pinned_cold=true
+experiment=31 quad_vectors=0 checked=false adaptive=true changes=1 caps=[0, 0, 2, 4] draft_probes=0 predict_ms=0.0000
+wave=31 lanes=1 first=1.12287770 last=1.86470320 decoded=15 shared=5476 decode_shared=1809 misses=496 wait_ms=298.0692 moe_ms=901.7337 jobs=7964 tiles=64800 tile_reuse=35296 queued=0 ready=0 scored=13 attempted=10 accepted=9 draft_ms=59.8187 depth=4 auto_depth=true cache=false proposed=5,3,2,0 kept=5,2,2,0 prefetch=0 useful=0 times=[(1122.8777, 1, 0, 0), (158.58379999999994, 1, 2, 1), (154.82209999999986, 1, 3, 3), (100.26910000000022, 1, 1, 1), (71.96839999999982, 1, 0, 0), (155.5487000000002, 1, 3, 3), (100.63339999999998, 1, 1, 1)]
+reuse_wave=31 cpu_saved=0 gpu_saved=0 extra5_8=[0, 0, 0, 0] kept5_8=[0, 0, 0, 0]
+phase=31 pre_miss=354 pre_fuse=0 pre_wait=209.32510 pre_hot=6.90040 pre_moe=587.89260 pre_head=3.29900 pre_draft=0.00040 gen_miss=142 gen_fuse=0 gen_wait=88.74410 gen_hot=2.35690 gen_moe=313.84110 gen_head=30.29060 gen_draft=59.81830
+core=31 stage=pre calls=6 rows=26 snapshots=600 ple=12623000 mix_att=93299100 mix_ffn=52989700 lin_in=78244800 lin_out=44320800 prep=20597600 state=45404300 save=91284600 full_in=21407700 full_out=29838100 kv=8600600 rollback=0 head_dx=3150500
+core=31 stage=gen calls=6 rows=16 snapshots=300 ple=34029300 mix_att=54236200 mix_ffn=39827100 lin_in=58617800 lin_out=40240600 prep=13082700 state=29475600 save=27748300 full_in=17693600 full_out=14842800 kv=7137100 rollback=3000 head_dx=29171100
+overlap=31 stage=pre groups=160 hidden=41 delayed=0 span_ns=377381300 tail_ns=172572400
+hit_pair=31 stage=pre small=0 vectors=0 paired=0 verified=0 small_ms=0.000000
+moe=31 stage=pre layers=240 hits=2148 cold=354 singles=48 parallel=0 checked=0 dense_ms=36.021100 hit_ms=242.521700 cold_ms=68.300100 single_ms=9.730200 read_ms=970.063900
+overlap=31 stage=gen groups=103 hidden=12 delayed=0 span_ns=170575800 tail_ns=80552800
+hit_pair=31 stage=gen small=301 vectors=438 paired=0 verified=0 small_ms=47.316200
+moe=31 stage=gen layers=240 hits=1406 cold=142 singles=68 parallel=0 checked=0 dense_ms=30.201900 hit_ms=154.436000 cold_ms=23.603800 single_ms=12.185200 read_ms=256.145200
+peak_bytes=16792604672 rss_bytes=16524607488 faults=9738281 cpu_ms=350734
+done=31 input=42 output=16 stop=limit ttft=1.12287770 total=1.86470320 tokens=[2, 220, 114025, 97424, 271, 332, 111124, 97382, 245342, 220, 96282, 96470, 96186, 16, 23, 100044]
+{"text":"# 解题过程\n\n**已知条件：** 每层放18本书"}
+dense_calls=15960 overlap=true dense_wait_ms=826.967
+dx12_calls=16203 heads=487 experts=0 streamed=0 checked=0
+q8_chain=false batches=15103 compared=0 changed=0 max_abs=0e0
+hot_dispatches=30206 hot_checked=0 hot_busy_ms=9269.987
+hot_batches=15103 hot_vectors=186770 hot_wait_ms=258.949
+{"tag":"depth1","status":0,"wall":68.2678415}

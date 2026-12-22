@@ -429,6 +429,7 @@ fn ple_slow_reads_include_one_ms_and_keep_the_maximum() {
     assert_eq!((t.ns, t.slow_ns, t.max_ns), (3_999_999, 3_000_000, 2_000_000));
 }
 pub struct Weights {
+    pub(super) iq3: [Option<super::iq3::Experts>;40],
     pub matrices: HashMap<String, Vec<u8>>,
     pub vectors: HashMap<String, Vec<f32>>,
     pub integers: HashMap<String, Vec<i64>>,
@@ -468,6 +469,7 @@ impl Weights {
 
     pub fn load(root: &Path, dest: &Path, index: &Index) -> Self {
         let mut result = Self {
+            iq3: std::array::from_fn(|_|None),
             matrices: HashMap::new(),
             vectors: HashMap::new(),
             integers: HashMap::new(),

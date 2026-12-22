@@ -162,11 +162,23 @@ impl Inputs<'_> {
             }
         });
     }
-    fn tile<const N: usize>(&self, e: &Expert, s: &[(usize, usize)]) {
-        let y = e.tiled::<N>(
-            std::array::from_fn(|k| self.x[s[k].0].as_slice()),
-            std::array::from_fn(|k| self.z[s[k].0].as_slice()),
-        );
+    fn tile<const N: usize>(&self, e: &Expert, s: &[(usize, usize)], quad: bool, check: bool) {
+        let x = std::array::from_fn(|k| self.x[s[k].0].as_slice());
+        let reference = || e.tiled::<N>(x, std::array::from_fn(|k| self.z[s[k].0].as_slice()));
+        #[cfg(target_feature = "avx512vnni")]
+        let y = if quad && N <= 2 {
+            let y = e.quad(x);
+            if check {
+                for (row, expected) in y.iter().zip(reference()) {
+                    assert_eq!(row.len(), expected.len());
+                    assert!(row.iter().zip(expected).all(|(a,b)| a.to_bits() == b.to_bits()),
+                        "quad expert {} projection mismatch", e.id);
+                }
+            }
+            y
+        } else { reference() };
+        #[cfg(not(target_feature = "avx512vnni"))]
+        let y = { let _ = (quad, check); reference() };
         for ((row, rank), v) in s.iter().zip(y) {
             self.values[*row][*rank].set(v).unwrap();
         }
@@ -194,7 +206,7 @@ impl Inputs<'_> {
             }
             self.values[row][rank].set(y).unwrap();
         } else {
-            self.run(pool, jobs, stats);
+            self.run(pool, jobs, stats, !cold && stats.quad_hits && stats.after_first);
         }
         if let Some(t) = timer {
             let ms = t.elapsed().as_secs_f64() * 1e3;
@@ -226,9 +238,14 @@ impl Inputs<'_> {
             }
         }
     }
-    fn run(&self, pool: &mut Pool, jobs: &[Job], stats: &mut Stats) {
+    fn run(&self, pool: &mut Pool, jobs: &[Job], stats: &mut Stats, quad: bool) {
         if jobs.is_empty() {
             return;
+        }
+        let check = stats.check_quad;
+        if quad {
+            stats.quad_vectors += jobs.iter().map(|j| j.slots.len() % 8)
+                .filter(|&n| n <= 2).sum::<usize>();
         }
         let next = AtomicUsize::new(0);
         let ready = AtomicUsize::new(0);
@@ -240,14 +257,14 @@ impl Inputs<'_> {
                 }
                 for s in j.slots.chunks(8) {
                     match s.len() {
-                        1 => self.tile::<1>(e, s),
-                        2 => self.tile::<2>(e, s),
-                        3 => self.tile::<3>(e, s),
-                        4 => self.tile::<4>(e, s),
-                        5 => self.tile::<5>(e, s),
-                        6 => self.tile::<6>(e, s),
-                        7 => self.tile::<7>(e, s),
-                        8 => self.tile::<8>(e, s),
+                        1 => self.tile::<1>(e, s, quad, check),
+                        2 => self.tile::<2>(e, s, quad, check),
+                        3 => self.tile::<3>(e, s, quad, check),
+                        4 => self.tile::<4>(e, s, quad, check),
+                        5 => self.tile::<5>(e, s, quad, check),
+                        6 => self.tile::<6>(e, s, quad, check),
+                        7 => self.tile::<7>(e, s, quad, check),
+                        8 => self.tile::<8>(e, s, quad, check),
                         _ => unreachable!(),
                     }
                 }
@@ -257,6 +274,52 @@ impl Inputs<'_> {
     }
 }
 impl Layer<'_> {
+    // One independent shared-expert task fills a spare worker. Its inputs
+    // are immutable; no worker enters a nested pool or changes router order.
+    fn shared_with_hits<const N: usize>(
+        &mut self, inputs: &Inputs<'_>, hits: &[Job], x: &[V; N], verify: bool,
+    ) -> [V; N] {
+        debug_assert!(N <= 2 && hits.len() < self.pool.threads());
+        let w = |key: &str| self.w.matrices[&format!("{}{}.weight", self.prefix, key)].as_slice();
+        let gate = w("mlp.shared_expert.gate_proj");
+        let up = w("mlp.shared_expert.up_proj");
+        let down = w("mlp.shared_expert.down_proj");
+        let scale = w("mlp.shared_expert_gate");
+        let output = OnceLock::new();
+        self.pool.scope(hits.len() + 1, |tid, _| {
+            if tid == 0 {
+                let rows = x.each_ref().map(Vec::as_slice);
+                let mut mid = q8::local_batch(gate, rows);
+                let up = q8::local_batch(up, rows);
+                let factors = q8::local_batch(scale, rows);
+                for (g, u) in mid.iter_mut().flatten().zip(up.iter().flatten()) {
+                    *g = silu(*g) * *u;
+                }
+                let mut y = q8::local_batch(down, mid.each_ref().map(Vec::as_slice));
+                for (row, p) in y.iter_mut().zip(factors) {
+                    let factor = sigmoid(p[0]);
+                    for v in row { *v *= factor; }
+                }
+                output.set(y).unwrap();
+            } else {
+                let job = &hits[tid - 1];
+                let e = job.expert.as_ref().unwrap();
+                match job.slots.len() {
+                    1 => inputs.tile::<1>(e, &job.slots, false, false),
+                    2 => inputs.tile::<2>(e, &job.slots, false, false),
+                    _ => unreachable!(),
+                }
+            }
+        });
+        let y = output.into_inner().unwrap();
+        if verify {
+            let expected = self.dense_shared(x);
+            assert!(expected.iter().flatten().map(|v| v.to_bits())
+                .eq(y.iter().flatten().map(|v| v.to_bits())), "CPU shared expert mismatch");
+        }
+        y
+    }
+
     pub(super) fn scheduled<const N: usize>(
         &mut self,
         layer: usize,
@@ -286,6 +349,37 @@ impl Layer<'_> {
             v
         });
         super::super::observe_routes(layer, &routes);
+        if let Some(iq) = &self.w.iq3[layer] {
+            let mut out = self.dense_shared(x);
+            #[cfg(target_feature = "avx512vnni")]
+            if let Some(gpu) = self.dx.as_deref_mut().and_then(|dx|dx.gsq.as_mut()) {
+                stats.jobs += 8*N;
+                stats.dense_reused += N-1;
+                gpu.add(layer,iq,x,&routes,&scores,&mut out);
+                return out;
+            }
+            // Preserve router rank when summing, regardless of worker completion order.
+            let jobs = group(&routes);
+            stats.jobs += jobs.len();
+            stats.shared += 8 * N - jobs.len();
+            stats.dense_reused += N - 1;
+            let next = AtomicUsize::new(0);
+            self.pool.scope(jobs.len(), |_, _| {
+                while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    for &(row, rank) in &job.slots {
+                        inputs.values[row][rank].set(iq.run(job.id, &x[row])).unwrap();
+                    }
+                }
+            });
+            for (row, values) in inputs.values.into_iter().enumerate() {
+                for (weight, slot) in scores[row].iter().zip(values) {
+                    for (y, v) in out[row].iter_mut().zip(slot.into_inner().unwrap()) {
+                        *y += weight * v;
+                    }
+                }
+            }
+            return out;
+        }
         let mut owners: [usize; N] = std::array::from_fn(|i| i);
         #[cfg(target_feature = "avx512vnni")]
         let routes = if stats.reuse_rows && N > 1 && policy.is_none() && files[0].mmap.is_none()
@@ -448,9 +542,20 @@ impl Layer<'_> {
         #[cfg(not(target_feature = "avx512vnni"))]
         let hot_q8 = false;
         let phase = stats.after_first as usize;
+        #[cfg(target_feature = "avx512vnni")]
+        let shared = self.dx.as_deref().and_then(|dx| dx.hot.as_ref())
+            .is_some_and(|hot| hot.include_shared(layer, &routes));
+        #[cfg(not(target_feature = "avx512vnni"))]
+        let shared = false;
         let dense = |stats: &mut Stats, layer: &mut Self| {
             let t = stats.moe_parts.as_ref().map(|_| Instant::now());
-            let values = layer.dense_shared(x);
+            // Only the scalar shared gate remains on the CPU while the GPU
+            // evaluates the shared MLP and all routed hot experts together.
+            let values = if shared {
+                layer.batch("mlp.shared_expert_gate", x)
+            } else {
+                layer.dense_shared(x)
+            };
             if let Some(start) = t {
                 let p = &mut stats.moe_parts.as_mut().unwrap()[phase];
                 p.dense_ms += start.elapsed().as_secs_f64() * 1e3;
@@ -465,6 +570,7 @@ impl Layer<'_> {
             hot_rows = self.dx.as_deref_mut().unwrap().hot.as_mut().unwrap().start(layer, x, &routes);
             pending_hot = false;
         }
+        let all_resident = misses.is_empty();
         for chunk in misses.chunks_mut(12) {
             let mut tasks = Vec::new();
             let issued = stats.moe_parts.as_ref().filter(|_| !fuse).map(|_| Instant::now());
@@ -543,6 +649,22 @@ impl Layer<'_> {
             previous = chunk;
             previous_cold = true;
         }
+        if let Some(verify) = stats.together
+            && stats.after_first && !shared && !fuse && policy.is_none()
+            && !stats.pair_hits && !stats.quad_hits && N <= 2
+            && all_resident && !hits.is_empty()
+            && hits.len() < self.pool.dispatch_threads(N)
+        {
+            let timer = Instant::now();
+            output = Some(self.shared_with_hits(&inputs, hits, x, verify));
+            stats.joint_shared_ms += timer.elapsed().as_secs_f64() * 1000.;
+            stats.joint_shared += 1;
+            if let Some(parts) = &mut stats.moe_parts {
+                parts[phase].layers += 1;
+                parts[phase].hits += hits.len();
+            }
+            previous = &[];
+        }
         let mut out = output.unwrap_or_else(|| dense(stats, self));
         inputs.cpu_batch(self.pool, previous, stats, previous_cold, hot_q8);
         for j in jobs.into_iter().rev() {
@@ -570,6 +692,12 @@ impl Layer<'_> {
                 .finish(&mut stats.hot_wait_ms);
             assert_eq!(result.len(), hot_rows.len() * 2048);
             for ((row, rank), v) in hot_rows.into_iter().zip(result.chunks_exact(2048)) {
+                if rank == 8 {
+                    assert!(shared && out[row].len() == 1);
+                    let scale = sigmoid(out[row][0]);
+                    out[row] = v.iter().map(|&bits| f32::from_bits(bits) * scale).collect();
+                    continue;
+                }
                 inputs.values[row][rank]
                     .set(v.iter().copied().map(f32::from_bits).collect())
                     .unwrap();

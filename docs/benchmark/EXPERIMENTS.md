@@ -18,6 +18,7 @@ node tools/experiments.cjs --check
 
 | 当前要做的事 | 可以复用什么 | 不能据此推断什么 |
 | --- | --- | --- |
+| 自研 Lab 35B 全 Q8 | [固定历史参照](qwen4-q8-reference.md)采用 0097 默认组合 18.92/23.05/26.78/27.88，0098 八路另记 28.98。运行 `node tools/qwen4-q8-reference.cjs` 可复核 | [0101 剥离记录](inference-sets/records/0101-q8-strip/README.md)取代 0098–0100 的旧开关说明。单路及首字延迟仍待查，不拼接不同配置 |
 | 4B CPU 常规推理 | [五项复核](../../tools/sky-diagnosis/README.md)和 [v44](../AIOS-Qwen-v44.md)。线程池、按批分核、VNNI、16 行重排、推测解码有生效日志。8 路满载保留短输入提前完成 | 27.199 是一次固定题历史值，多次复测约 22。不能将单个开关归因为全部收益 |
 | 4B CPU 并发研究 | [0024 分层选核](../../tools/cpu-route/README.md)是 0025 继续保留的 A 方案。没有分层校准表时可看 B。高并发优先查 0022–0025 | 64 路、隐藏状态预测、分派表都来自独立实验副本。不能只给常规引擎设变量就声称生效 |
 | 0.6B CPU | [0025 通用程序](../../tools/cpu-tiles/transfer.rs)实测 197 个矩阵重排，按形状选核在高并发有收益 | 没有移植 4B 预测链。低并发未触发新分派。未单独测 0.6B 的 DDR 争用 |
@@ -46,6 +47,113 @@ node tools/experiments.cjs --check
 
 | 编号与证据 | 模型与路径 | 算法与配置 | 决定 | 实测与理由 | 复用条件或再试前提 |
 | --- | --- | --- | --- | --- | --- |
+| [0098-BATCH](inference-sets/records/0098-q8-layout/latency.md) | Lab 35B 全 Q8 | 逐批拆分两路生成开销，复核双缓冲与三项组合的退步来源 | 诊断 | 两路组合净增 1210 ms，单请求收尾占 76.18%，单开双缓冲波动主要在冷等 | 先测收尾共享并行开关，不改默认 |
+| [0099-CHECK](inference-sets/records/0099-q8-tail/README.md) | Lab 35B 全 Q8 | 构建、单测与历史整批逐词元回归 | 诊断 | 135 通过 6 忽略，新题 612、历史 132 次，扣除参考后 710 次逐词元匹配 | 全 Q8，保留原 CPU 和 CUDA 冻结 |
+| [0099-STEP](inference-sets/records/0099-q8-tail/README.md) | Lab 35B 全 Q8 | 逐步计时与四路首批初始化及冷读复核 | 已采用 | 启用后每步时长分项可与整批核对，四路热等两轮均增，首批总时长一增一减 | 按需启用，默认关闭，复查冷读波动 |
+| [0099-SHARE](inference-sets/records/0099-q8-tail/README.md) | Lab 35B 全 Q8 | 两路收尾仅对 1–2 验证行暂停共享并行 | 实验保留 | 新题 18.78→18.27，−2.73%，旧题 21.60→22.04 但收尾多 3.23 ms | 仅手动 auto，强开和验证行为不变 |
+| [0099-CAP](inference-sets/records/0099-q8-tail/README.md) | Lab 35B 全 Q8 | 两路收尾仅收窄 CPU 投影分片到最多 8 个 | 实验保留 | 新题 18.78→18.69，−0.48%，投影少 35.85 ms、收尾多 238.86 ms | 默认不限制，控制冷等后再测 |
+| [0099-MIX](inference-sets/records/0099-q8-tail/README.md) | Lab 35B 全 Q8 | 两路收尾暂停共享并行并限制投影分片 | 不采用 | 两项合用 18.78→18.27，−2.72%，收尾多 255.08 ms | 未采用组合默认，保留独立实验开关 |
+| [0099-WAVE](inference-sets/records/0099-q8-tail/README.md) | Lab 35B 全 Q8 | K39 与 K42 收尾策略跨路数复核 | 诊断 | 两路 K39→K42 18.32→18.78，四路 21.73→22.93，首字 P95 6.85→7.12 秒 | 单、四、八路新逻辑没有触发，不计为收尾提速 |
+| [0100-TRACE](inference-sets/records/0100-q8-slots/README.md) | Lab 35B 全 Q8 | 按 0099、0098 两路旧题采集 K42 CPU 专家路由并逐批回放 | 诊断 | 采集两套各 32 条旧题，9200 和 8680 个层事件，96 与 104 槽逐批一致 | 仅校准和复核，不计提速 |
+| [0100-PLAN](inference-sets/records/0100-q8-slots/README.md) | Lab 35B 全 Q8 | 固定 4160 槽按层精确回放 LRU 并动态规划分配容量 | 实验保留 | 生成未命中校准 4444→4041，独立回放 3286→3139 | 每层 80–128，优先生成读量，独立验证后显式使用 |
+| [0100-TEST](inference-sets/records/0100-q8-slots/README.md) | Lab 35B 全 Q8 | 自研 Lab 容量配置、单测及历史输入输出复核 | 已采用 | Rust 136 通过 6 忽略、JS 3 通过，峰值槽数和历史 16 批读量全部匹配 | 仅显式提供计划，校验总额与格式，默认不变 |
+| [0100-AB](inference-sets/records/0100-q8-slots/README.md) | Lab 35B 全 Q8 | 独立新题正反顺序比较均分与按路由分配 | 实验保留 | 新题 1/2/4/8 路 +2.01%/+2.50%/+2.40%/−3.74%，旧题两路 −4.09% | 单路长答也回退，八路未过，默认均分 |
+| [0101-WAVE](inference-sets/records/0101-q8-strip/README.md) | Lab 35B 全 Q8 | 0098 按实际并发隔离共享与双缓冲 | 回退 | 两路 16 批、四路 8 批拦截，八路保留，96 条与 0098 一致 | 仅隔离负收益范围，不能由单轮推断提速 |
+| [0101-TAIL](inference-sets/records/0101-q8-strip/README.md) | Lab 35B 全 Q8 | 0099 移除收尾暂停共享和 CPU 投影限线程 | 回退 | 移除 0099 两项策略，32 条与历史一致，150 步均无限制 | 保留计时。旧参数拒绝启动 |
+| [0101-LRU](inference-sets/records/0101-q8-strip/README.md) | Lab 35B 全 Q8 | 0100 移除按层 LRU 配额入口 | 回退 | 恢复均分，0100 八路 32 条一致，按层计划已拒绝 | 仅保留离线回放。Rust 135 项、JS 3 项通过，Rust 6 忽略 |
+| [0101-AB](inference-sets/records/0101-q8-strip/README.md) | Lab 35B 全 Q8 | 0100 与剥离版同参数对照 | 诊断 | 520 次一致，1/2/4/8 路 −2.44%/+4.89%/+2.87%/+3.86% | 单路及 1/2/4 路首字 P95 回退，四路方向不一，未通过整组验收 |
+| [0101-REF](inference-sets/records/0101-q8-strip/README.md) | Lab 35B 全 Q8 | 剥离版按 0097 原题和原自动入口复核 | 诊断 | 130 条一致，K39/108 槽，16.42/20.62/23.22/26.17，生成未命中和 MTP 接受数与 0097 一致 | 各一轮仍低于历史，未获 0097 原二进制同场对照 |
+| [0101-IO](inference-sets/records/0101-q8-strip/README.md) | Lab 35B 全 Q8 | 单路两轮均降后，独立反向起跑复核冷读等待 | 诊断 | 68 次一致，17.554→17.338（−1.23%），冷等 4.835→4.887 ms/词元 | 三对单路均降，保留原证据，具体来源未定 |
+| [0101-C1](inference-sets/records/0101-q8-strip/confirm/README.md) | Lab 35B 全 Q8 | 0101 原单路失败复核，K39 双方均关闭实验开关 | 诊断 | 136 条输出一致，17.319→17.348（+0.16%），两对一降一升 | 同题五对合并 −1.20%，四对下降，单路未过 |
+| [0101-C24](inference-sets/records/0101-q8-strip/confirm/README.md) | Lab 35B 全 Q8 | 0098 原两路、四路旧版启用组合与新版拦截复核 | 诊断 | 256 条一致，两路 21.30→20.92（−1.76%），四路 26.15→25.30（−3.23%） | 两路方向相反，四路两轮都降，另做同程序归因 |
+| [0101-C8](inference-sets/records/0101-q8-strip/confirm/README.md) | Lab 35B 全 Q8 | 0098 原八路保留组合，复核冷读融合与输出 | 诊断 | 128 条一致，27.13→27.95（+3.02%），每轮实际交换 4140 次 | 两轮方向相反，未超过 0098 的 28.98 |
+| [0101-C4ISO](inference-sets/records/0101-q8-strip/confirm/README.md) | Lab 35B 全 Q8 | 0098 四路原题，用 0100 单一程序固定 K42，单独核对共享和双缓冲组合 | 诊断 | 128 条一致，关闭 24.36→23.70（−2.71%），两对都慢，首字 P95 7.86→8.20 秒 | 同程序未见关闭获益，撤销四路硬拦截 |
+| [0101-C4FIX](inference-sets/records/0101-q8-strip/confirm/README.md) | Lab 35B 全 Q8 | 撤销四路硬拦截，保持两路保护和原默认 | 已采用 | 160 次一致，四路 23.66→25.03（+5.81%），两路 16 批仍拦截，Rust 135 过、6 忽略 | 仅恢复四路手动组合，首字中位升至 3.16 秒，整组未过 |
+| [20261222-RESTORE97](records/lab-q8-restore-0097-0098/README.md) | Lab 35B 全 Q8 | 还原 0097 历史源码和原题入口 | 诊断 | 5 个登记源码摘要均匹配，未登记部分按 0098 反向重建。首轮 130 条输出一致，单路 104 槽为 16.19 | 首次缺主干尺寸校验，已修正。原始二进制未取回 |
+| [20261222-RESTORE98](records/lab-q8-restore-0097-0098/README.md) | Lab 35B 全 Q8 | 还原 0098 历史源码和原题入口 | 诊断 | 33 个源码和构建摘要匹配，130 条原题一致，16.60/21.06/22.69/26.85 | 手工 K42 和 104 槽。八路未复现 28.98 |
+| [20261222-RESTORECLI](records/lab-q8-restore-0097-0098/README.md) | Lab 35B 全 Q8 | 历史入口、解包与自动选槽复核 | 已采用 | 两份源码归档各 36 个文件解包一致，两入口各 4 条一致，0097 单路 108 槽 34 条一致，17.47 | 仅独立历史入口，不替换当前引擎或历史分数 |
+| [20261222-Q8AUDIT-FILES](records/lab-q8-restore-0097-0098/review/README.md) | Lab 35B 全 Q8 | 逐文件核对两版源码、共享模块和 Q8 量化权重实体 | 诊断 | 716+21 个量化文件、两份准备树与两版 DLL 内的 4+5 个着色器检查通过 | 0097 原清单仅 5 项，100 个候选文件未命中原版 EXE 或 DLL |
+| [20261222-Q8AUDIT-PATH](records/lab-q8-restore-0097-0098/review/README.md) | Lab 35B 全 Q8 | 0097/0098 全档历史运行计数、耗时与恢复日志对照 | 诊断 | 上轮同容量八档逐批非计时字段一致。本轮 0097 单/双/四路均为 104 槽，单路未命中多 540 次 | 核查实际槽位和冷读等待，不把单轮波动当作代码回退 |
+| [20261222-Q8AUDIT-ENTRY](records/lab-q8-restore-0097-0098/review/README.md) | Lab 35B 全 Q8 | 历史命令入口请求分组与实际线程、冷读策略回归 | 已采用 | 原入口八路实为 32 批单路，修复后 4 批八路，原命令 17.45→26.20，显式回放 26.34。292 次请求通过 | 仅历史入口增加按原分组回放，上轮专用脚本无此问题，历史 28.98 未复现 |
+| [20261222-Q8COLD](records/lab-q8-restore-0097-0098/cold/README.md) | Lab 35B 全 Q8 | 0098 原题固定 K42、104 槽，拆分等待、融合计算和结果回收 | 诊断 | 258 次请求一致，四/八路两轮读取分别占冷专家等待的 98.34% 和 90.93% | 仅诊断副本，未合入。0097 四路历史差距中读尾部只占 21.8% |
+| [20261222-Q8PLE](records/lab-q8-restore-0097-0098/cold/README.md) | Lab 35B 全 Q8 | 0098 原版重编译程序单路复查 PLE 查表、读取与投影 | 未测 | 按用户要求切换到单独运行 0097，未启动补测 | 原 0098 记录仅有 PLE 总耗时 |
+| [20261222-Q8SOLO97](records/lab-q8-restore-0097-0098/solo97/README.md) | Lab 35B 全 Q8 | 恢复默认 Lab 至 0097 及 1/2/4/8 路回放 | 历史版本 | 已恢复工作区 0097。原题 130 次一致，104 槽 14.99/18.99/19.03，八路 108 槽 22.18 | 按用户选择切回，保留切换前归档，原始二进制和历史速度未恢复 |
+| [20261222-97RECHECK](records/lab-q8-restore-0097-0098/solo97/README.md) | Lab 35B 全 Q8 | 0097 取消外部采样和中间启动器，4/2/1 路逆序容量复核，单路加 PLE 明细计时 | 诊断 | 108 槽 98 次一致，4/2/1 路 20.07/18.85/16.43。三档未命中与历史相同，单路查表 1.31 ms/token | 无外部采样，单路含额外计时，不将波动算作算法收益 |
+| [20261222-97VERIFY](records/lab-q8-restore-0097-0098/solo97/README.md) | Lab 35B 全 Q8 | 0097 Release 测试与 MTP、DX12 逐值检查 | 诊断 | Release 132 通过、6 忽略，MTP 与 DX12 四题各一轮共 8 次通过，两个队列逐值核对 | 不计入吞吐，未测其它精度 |
+| [0102-97MIX](inference-sets/records/0102-replay97/README.md) | Lab 35B 全 Q8 | 0097 新题单路与动态 1/2/4/8 路混合回放 | 诊断 | 32 对输出和停止一致，108 槽，单路 15.02，动态 18.85，批次首字 P95 从 2.67 到 10.13 秒 | 第 14 号方向答错、第 24 号有围栏，不能当成质量通过 |
+| [0102-ASK97](inference-sets/records/0102-replay97/README.md) | Lab 35B 全 Q8 | 0097 程序单次问答入口冒烟，复用新集第 1 号请求 | 诊断 | 单次问答返回铜，同题单路与混合结果相符 | 仅旧文本入口冒烟，不计速度 |
+| [20261222-97FILES](records/lab-q8-restore-0097-0098/integrity97/README.md) | Lab 35B 全 Q8 | 核对 0097 实际依赖、清理时间线与原始分片、量化权重、程序摘要 | 诊断 | 792 个文件摘要匹配，含全部 33 个源分片与 737 个量化文件。高分在清理后，108 槽四档未命中与历史相同 | 四路单次冷专家读 2.80→4.20 ms，原版二进制差异与运行环境尚未隔离，无需重建旧缓存 |
+| [20261222-97READ](records/lab-0097-read/README.md) | Lab 35B 全 Q8 | 0097 同步读与原生分段并发读，固定 1/2/4 组实际权重 | 不采用 | 2/4 组并行时二分读取平均比原版多耗时 27%/24%，更细分段更慢 | 仅保留离线探针 |
+| [20261222-97PLE](records/lab-0097-read/README.md) | Lab 35B 全 Q8 | 对比 PLE 表的按需访问方式 | 不采用 | 单路每词元查表 2.421→0.097 ms，反序 0.118→0.152 ms | 系统文件缓存不同，未进工作区 |
+| [0103-Q8-READ](inference-sets/records/0103-q8-read/README.md) | Lab 35B 全 Q8 | 0097 单独验证 PLE 16 行并行读取，1/2/4/8 路 ABBA | 不采用 | 单路合并 15.23→15.02，−1.34%，128 条一致。两路只跑对照 17.07 | 中止后续候选，4/8 路未测 |
+| [0103-97-ORIG](inference-sets/records/0103-q8-read/README.md) | Lab 35B 全 Q8 | 退出候选后复查 0097 原单路 34 题及原自动策略，按实际槽位核对 | 未测 | 0097 活动程序与上次恢复摘要相符，用户改为恢复下午版本 | 取消原题复测 |
+| [20261222-RESTORE101](records/lab-restore-0101/README.md) | Lab 35B 全 Q8 | 按用户要求恢复 17:36 的 0101-C4FIX 原件，核对源码及产物 | 诊断 | 下午版 37 项全部一致。用户随后明确指定 0098 mix，停止 0101 复测 | 0101 原件和 0097 副本均保留 |
+| [20261222-ACTIVE98](records/lab-restore-0098-active/README.md) | Lab 35B 全 Q8 | 按用户给出的 18.88/20.55/26.49/28.98 恢复 0098 mix 源码及构建，复查原参数 | 已采用 | 33 项原始文件匹配，重编版 130 条输出一致，16.293/20.005/24.913/28.689 | 原二进制未找回，速度未完全复现，按指定组合保留两路历史回退 |
+| [20261222-98SELF](records/lab-restore-0098-active/selftest/README.md) | Lab 35B 全 Q8 | 0098 mix 工作区二次自测，按原题和同一配置串行回归 1/2/4/8 路 | 诊断 | 130 条全匹配，18.12/21.99/26.58/26.18 token/s，单路长答 17.53 | 同一重编程序再次回归，速度波动不计作算法提升 |
+| [20261222-98VERIFY](records/lab-restore-0098-active/selftest/README.md) | Lab 35B 全 Q8 | 0098 四题独立复算，验证 DX12、共享专家与状态交换 | 诊断 | 4 题一致，DX12 校验 159,915,520 个值，共享专家 490 批、状态交换 1080 次 | 校验耗时未计入测速 |
+| [20261222-98R8](records/lab-restore-0098-active/selftest/README.md) | Lab 35B 全 Q8 | 0098 八路从 28.69 降至 26.18 后，在同一程序独立复查一次 | 诊断 | 追加 32 题全匹配，26.68，首字 P95 15.30→9.52 秒。本次两遍八路合并 26.43 | 未复现 28.98，未改算法 |
+| [20261222-98TAG](records/lab-restore-0098-active/release/README.md) | Lab 35B 全 Q8 | 固定 0098 mix 源码、实测程序与还原步骤，清理旧 Lab 副本 | 已采用 | 干净检出恢复 7 项文件，36 项、5 个着色器及二进制匹配，四题逐词元通过，四档自测复算一致 | lab-0098-mix-20261222，权重本地保留 |
+| [LAB-Q8-REF](qwen4-q8-reference.md) | Lab 35B 全 Q8 | 固定 0097 默认组合和分档历史高分 | 已采用 | 原日志复算 18.92/23.05/26.78/27.88，0098 八路 28.98 | 同题对照和历史差距分列，不改写 0097 |
+| [0098-TTFT](inference-sets/records/0098-q8-layout/latency.md) | Lab 35B 全 Q8 | 拆分四路首批与后续批首字耗时和冷读尾段 | 诊断 | 四路首字 P95 由首批决定，首轮冷专家计算 +651 ms，反序仅 +14 ms | 拆开冷算与等待，不删冷请求 |
+| [0098-CHECK](inference-sets/records/0098-q8-layout/README.md) | Lab 35B 全 Q8 | 构建、边界和历史逐值校验 | 诊断 | 修复借用冲突、预算拒绝和接口模式后 133 测试通过 6 忽略，热点 89687040 值逐位一致 | 全 Q8 104 槽，历史四题诊断 |
+| [0098-PACK](inference-sets/records/0098-q8-layout/README.md) | Lab 35B 全 Q8 | 热专家缩放值成对存储，同为 K39 | 实验保留 | K39 省 292.5 MiB，17.68→17.56，−0.67%，输出一致 | 紧凑布局用于增加槽数，同容量无稳定提速 |
+| [0098-K42](inference-sets/records/0098-q8-layout/README.md) | Lab 35B 全 Q8 | 紧凑 K39→42，保留 128 MiB 余量 | 实验保留 | 紧凑 K39 的 17.56→K42 的 18.22，原布局 K39 为 17.68 | 按可用显存预算启用，未改默认 |
+| [0098-SHARE](inference-sets/records/0098-q8-layout/README.md) | Lab 35B 全 Q8 | 无冷读的小批共享专家与 CPU 命中专家并行 | 实验保留 | 单路 17.68→17.57，−0.61%，长答升、短题降 | 单开不采用，另核对组合边际收益 |
+| [0098-SWAP](inference-sets/records/0098-q8-layout/README.md) | Lab 35B 全 Q8 | 验证时保留旧递归状态并直接写新缓冲 | 实验保留 | 单路 17.68→18.02，快照 1.55→0.18 ms/token，反序单开回退 | 组合验证，保留显式开关 |
+| [0098-MIX](inference-sets/records/0098-q8-layout/README.md) | Lab 35B 全 Q8 | 紧凑 K42、共享并行与状态双缓冲组合 | 实验保留 | 单路 17.68→18.88，+6.77%，正反分别 +10.06% 和 +3.47% | 104 槽，未过 20，保留手动 |
+| [0098-WAVE](inference-sets/records/0098-q8-layout/README.md) | Lab 35B 全 Q8 | 1/2/4/8 路基线和组合正反复核 | 实验保留 | 1/2/4/8 路 18.88/20.55/26.49/28.98，792 请求一致，两路 −3.81% | 不全局启用，八路共享并行未触发 |
+| [0098-PAIR](inference-sets/records/0098-q8-layout/README.md) | Lab 35B 全 Q8 | 同为紧凑 K42 加双缓冲，单独比较共享并行开关 | 实验保留 | 固定紧凑 K42 与双缓冲，单路 18.00→18.81，+4.51%，136 请求一致 | 单开不推荐，组合手动 |
+| [0098-TWO](inference-sets/records/0098-q8-layout/README.md) | Lab 35B 全 Q8 | 两路退步后仅开状态双缓冲 | 不采用 | 两路原 K39 单开双缓冲 21.45→20.95，−2.35%，128 请求一致 | 保留原两路策略 |
+| [0098-ENTRY](inference-sets/records/0098-q8-layout/README.md) | Lab 35B 全 Q8 | q8-auto 入口手动指定单路组合 | 诊断 | 4/4 逐词元一致，K42、104 槽、490 批共享并行、1080 次状态交换 | 手工入口已核对，不改全局默认 |
+| [0097-MTP](inference-sets/records/0097-q8-mtp/README.md) | Lab 35B 全 Q8 | 四支合批与回填只算 KV | 已采用 | 单路 17.40→18.13，草稿 4.21→3.84 ms/token，接受数不变 | 常规 q8-auto 默认开，手动可关 |
+| [0097-RAM](inference-sets/records/0097-q8-mtp/README.md) | Lab 35B 全 Q8 | 按可用物理内存决定专家槽上限，降低冷读搬运 | 已采用 | 96→108 槽单路 18.57，CPU 命中 91.79%→93.40%，冷读少 19.7% | 启动预算允许时扩槽，显式配置优先 |
+| [0097-GPU](inference-sets/records/0097-q8-mtp/README.md) | Lab 35B 全 Q8 | 固定显存预算内合并共享专家与热点 GPU 批 | 实验保留 | 独立 17.40→18.29，单轮冷读 9071→9247，组合增益不稳定 | 固定 K39 下显式启用，默认关 |
+| [0097-MIX](inference-sets/records/0097-q8-mtp/README.md) | Lab 35B 全 Q8 | MTP、内存预算和 CPU/GPU 重叠联合复核 | 实验保留 | ABBA 1/2/4/8 路 18.64/22.21/26.63/27.62，22 轮 724 请求一致 | MTP 与扩槽自动，GPU 共享专家按需 |
+| [0097-PAIR](inference-sets/records/0097-q8-mtp/README.md) | Lab 35B 全 Q8 | 同为 108 槽时分离共享专家与 MTP 的增量收益 | 已采用 | MTP 与扩槽 1/2/4/8 路 18.92/23.05/26.78/27.88，手动共享专家八路 27.76 | 额外 GPU 卸载未见稳定收益 |
+| [0097-COST](inference-sets/records/0097-q8-mtp/bottlenecks.md) | Lab 35B 全 Q8 | 复算默认入口的生成耗时、MTP 验证宽度和权重流量 | 诊断 | 单路 52.858 ms/token，命中计算 12.11、混合与投影 18.42，达 20 还差 2.858 | 分开统计首字、生成与重叠等待 |
+| [0097-CAP](inference-sets/records/0097-q8-mtp/bottlenecks.md) | Lab 35B 全 Q8 | 旧 K42 路由上回放 96、108、112 槽 LRU | 诊断 | 96 槽逐题吻合，108→112 生成未命中 7883→7434，冷读批次 4700→4497 | K42 离线，需复测当前负载和内存余量 |
+| [0097-SLRU](inference-sets/records/0097-q8-mtp/bottlenecks.md) | Lab 35B 全 Q8 | 旧 K42 路由上按二次访问保护 54 或 81 槽 | 诊断 | 108 槽保护 54/81 个，生成未命中 7883/7858，后者 10 题增加 | 旧 K42 离线，暂不采用 |
+| [0097-AGE](inference-sets/records/0097-q8-mtp/bottlenecks.md) | Lab 35B 全 Q8 | 旧 K42 路由上按近期访问次数选淘汰项 | 诊断 | 108 槽每 16/32/64 批衰减，生成未命中 7863/7733/7781，均有题增加 | 旧 K42 离线，暂不采用 |
+| [0097-OPT](inference-sets/records/0097-q8-mtp/bottlenecks.md) | Lab 35B 全 Q8 | 旧 K42 路由上可见未来的离线参照 | 诊断 | 108 槽预知下次使用时生成未命中 4449，冷读批次 2897 | 含未来信息，不可部署 |
+| [0097-PACK](inference-sets/records/0097-q8-mtp/bottlenecks.md) | Lab 35B 全 Q8 | 两块共用 32 位缩放字，离线验证无填充热点布局 | 诊断 | 8 份样本 12.75 MiB 逐字节一致，5,517 MiB 预算理论 K39→42 | 仅离线，需验证 DX12 与吞吐 |
+| [0097-AUTO](inference-sets/records/0097-q8-mtp/README.md) | Lab 35B 全 Q8 | 在 q8-auto 调度入口自动选取已验证组合并保留手工覆盖 | 已采用 | 260 次自动与 32 次手工覆盖逐词元一致，八路自动选择 12 线程 | 常规全 Q8，保留显式覆盖 |
+| [0096-REVERT](inference-sets/records/0096-dflash2/rollback.md) | Lab 35B | 全 Q8 撤销 DFlash2 运行路径，原题复核 MTP | 回退 | 130/130 与原 MTP 一致，1/2/4/8 路 17.02/19.52/21.30/22.78 token/s | 恢复 0095 运行逻辑 |
+| [0096-FWD](inference-sets/records/0096-dflash2/README.md) | Lab 35B | 全 Q8 主模型，DFlash2 五层 BF16 草稿与主模型特征 KV | 回退 | 4 块 65536 标量，向量与标量投影的输出相对 L2 最大 2.25e−6，历史 4 题一致 | 运行代码已移除，原探针独立保留 |
+| [0096-EXIT](inference-sets/records/0096-dflash2/README.md) | Lab 35B | 全 Q8 单路 DFlash2 首次对照 | 中断 | flash1 写全 34 题，未获退出状态，输出与 base1 一致 | 整对排除，保留日志，原题另跑两轮 |
+| [0096-PATH](inference-sets/records/0096-dflash2/README.md) | Lab 35B | 全 Q8 单路，七位置并行提议、码本选择与前缀验证 | 回退 | 正反 34 题逐词元一致，MTP 16.336 → DFlash2 7.652 token/s，接受 792/4832 | 低接受率，撤销开关并恢复 MTP |
+| [0096-WAVE](inference-sets/records/0096-dflash2/README.md) | Lab 35B | 全 Q8 多路 DFlash2 联合验证与跨请求隔离 | 回退 | 2/4/8 路共 384 请求一致，MTP 19.45/21.60/20.97 → 10.01/12.73/13.03 token/s | 撤销额外调度，恢复 MTP |
+| [0095-TAPS](inference-sets/records/0095-q8-split/draft.md) | Lab 35B | 独立构建采集五层注意力入口，验证真实草稿输入投影 | 诊断 | 5 位置 × 2048 维离线投影，相对 L2 误差 9.49e−7，历史四题一致 | 未接入生成 |
+| [0095-DRAFT](inference-sets/records/0095-q8-split/README.md) | Lab 35B | 专用并行草稿张量布局和本机剩余显存核对 | 诊断 | 完整权重 SHA-256 匹配，81 张量，753.71 MiB，融合配置单路估计最多 K33 | 未含暂存与对齐 |
+| [0095-FUSE](inference-sets/records/0095-q8-split/README.md) | Lab 35B | 固定融合 QKV 与前 1536 行 Z，CPU 并行计算余下投影 | 实验保留 | 短题 +3.54%，长答 −4.01%，单路整体 −0.34%，八路 23.277→23.932，含首字 −3.04% | 保留手动开关，默认关闭 |
+| [0095-AUTO](inference-sets/records/0095-q8-split/README.md) | Lab 35B | 按验证宽度和实测时延动态选择 Z 投影分工 | 不采用 | 自动按宽度切分 Z，单路整体 −3.12%，八路 −1.57%，输出一致 | 仅供诊断，默认关闭 |
+| [0094-PAIR](inference-sets/records/0094-q8-pair/README.md) | Lab 35B | 单路双项合用关闭预取 | 不采用 | 单路全题 16.082→16.447，低于仅深度 16.624，反序无提升 | 不设为默认 |
+| [0094-QUAD](inference-sets/records/0094-q8-pair/README.md) | Lab 35B | 单开四行复测 | 实验保留 | 单路全题 16.405，128 题回退 2.86% | 默认关 |
+| [0094-DEPTH](inference-sets/records/0094-q8-pair/README.md) | Lab 35B | 单开深度复测 | 实验保留 | 单路全题 16.624，+3.37%，28/34 题快，反序未胜 | 默认关，扩大长答交错复验 |
+| [0094-WIDE](inference-sets/records/0094-q8-pair/README.md) | Lab 35B | 八路组合实际生效范围和吞吐 | 不采用 | 仅四行生效，22.616→22.836，反序回退，步间隔 P95 571→595 ms | 不改八路档位 |
+| [0093-QUAD](inference-sets/records/0093-q8-experts/README.md) | Lab 35B | 切换命中专家一至两位置四行投影并复用中间缓冲 | 实验保留 | 单路 15.553→16.993，八路 23.368→23.388，长答反序 −6.33% | 默认关，保留 verify |
+| [0093-DEPTH](inference-sets/records/0093-q8-experts/README.md) | Lab 35B | 按确认前缀及每个有效词元成本调整单路草稿深度 | 实验保留 | 单路 15.553→16.532，历史长答 15.241→15.920，两轮均快 | 默认关，手动深度优先，扩大长答复核 |
+| [0093-READ](inference-sets/records/0093-q8-experts/README.md) | Lab 35B | 草稿首位置注意力前预测前二名中一个冷专家 | 实验保留 | 458/524 命中，等待 8.53→8.80 ms/token，单路 16.082 | 默认关，先降预测开销 |
+| [0093-MIX](inference-sets/records/0093-q8-experts/README.md) | Lab 35B | 三项合用及回退检查 | 不采用 | 单路合用 16.103，低于单开四行和单开深度，自动和固定深度各 4 题逐位检查通过 | 保留手动开关 |
+| [0092-TIMER](inference-sets/records/0092-q8-auto/README.md) | Lab 35B | 驻留输入按事件循环收集，倒序复核同档性能 | 已采用 | 现场 1/8/1 同进程，单条收集 10–13 ms 降至 0.119 / 0.065 ms | 可手动设置定时窗口 |
+| [0092-SWITCH](inference-sets/records/0092-q8-auto/README.md) | Lab 35B | 单进程按批选择线程池、冷专家和手动覆盖 | 已采用 | 单项强制开关及线程数优先，无指定按实际批宽，满 8 路 12 线程首字后融合 | 限 Lab 全 Q8 联合热点模式 |
+| [0092-PERF](inference-sets/records/0092-q8-auto/README.md) | Lab 35B | 自动与手动同配置单路及八路正反对照 | 诊断 | 两组交叉共 256 请求输出一致，自动单路 15.32、八路 25.82，手动 15.11/27.46 | 八路尚未证明稳定等速 |
+| [0091-WIDE](inference-sets/records/0091-q8-verify/README.md) | Lab 35B | K39 异步主干 8 路 12 线程复核 0068 读完即算 | 实验保留 | 两轮八路 20.976→22.835，+8.86%，输出一致 | 仅按需 COLD_FUSE=decode，未达 25 |
+| [0091-VERIFY8](inference-sets/records/0091-q8-verify/README.md) | Lab 35B | 单路七候选真实验证与回滚 | 诊断 | 强制提议 15.771→10.549，166 个完整块主模型平均 273.72 ms，提交 2.867 | 仅测 MTP 成本，未接入 DFlash2 |
+| [0091-COLD](inference-sets/records/0091-q8-verify/README.md) | Lab 35B | 四路异步主干读完即算 ABBA | 不采用 | 四路 21.159→21.741，反向回退，含首字 8.700→8.604，输出一致 | 维持原调度 |
+| [0090-ROOM](inference-sets/records/0090-q8-pipeline/README.md) | Lab 35B | 原版固定 K42 对比异步主干 K39，32 题、长答和多路 | 实验保留 | K42→K39 异步主干，ABBA 单路 13.905→15.769，长答 13.538→15.973，四路 17.929→18.795 | 固定 28/32 不变，默认关，四路未达 25 |
+| [0090-HOT](inference-sets/records/0090-q8-pipeline/README.md) | Lab 35B | Q8 热点单次提交与中间量驻 GPU | 不采用 | 等槽两轮 13.376→13.184，−1.44%，ID 1 改变 | 近似链保留供误差诊断，默认关 |
+| [0090-DENSE](inference-sets/records/0090-q8-pipeline/README.md) | Lab 35B | 40 层大输入投影常驻 GPU | 实验保留 | 等槽 13.376→14.504，+8.44%，32 题输出一致 | 仅 40 个输入投影，显存增加 720 MiB |
+| [0090-ASYNC](inference-sets/records/0090-q8-pipeline/README.md) | Lab 35B | 投影提交与 CPU 侧矩阵并行 | 实验保留 | 同步 14.504→异步 15.688，+8.16%，输出一致 | 需 DENSE，启用见 Lab README |
+| [0090-GLOBAL](inference-sets/records/0090-q8-pipeline/README.md) | Lab 35B | 全局显存槽排序与 CPU 在线分配 | 不采用 | 等槽 13.376→13.009，−2.74%，输出一致 | 未分开 GPU 初始分配和 CPU 在线限额 |
+| [0090-ALL](inference-sets/records/0090-q8-pipeline/README.md) | Lab 35B | 四开关联用 | 不采用 | 组合 15.483，低于异步 15.688，ID 1、30 改变 | 保留对照，默认关 |
+| [0090-DRAFT](inference-sets/records/0090-q8-pipeline/README.md) | Lab 35B | DFlash2 兼容性与验证成本研究 | 诊断 | 已核对专用 5 层草稿，BF16 权重与单路 KV 约 764 MiB | 仅容量与收支门槛，未跑 DFlash2 |
+| [0089-CHAIN](inference-sets/records/0089-gsq-chain/README.md) | Lab 35B | GSQ 三投影同一命令列表、GPU 激活和按序归约 | 实验保留 | 同权重单路 ABBA 13.332→14.234，三层耗时 −48.93% | 新题 7 输出改变，默认关闭 |
+| [0087-IQ3-13](records/lab-iq3-02/README.md) | Lab 35B | 只替换第 13 层定位新增失败 | 实验保留 | 28/32，第 5 题仅在已测三层组合退步 | 复用 0087 严格判分 |
+| [0088-GSQ](inference-sets/records/0088-iq3/README.md) | Lab 35B | 三层 IQ3 与其余 Q8 热点并用 | 实验保留 | 新题 ABBA K36 单路 14.246→14.307，反序和长答退步 | 不改默认 |
+| [LAB-IQ3-DX](records/lab-iq3-02/README.md) | Lab 35B | 分层 IQ3_XXS 与 IQ3_S 的 DX12 投影 | 实验保留 | 三层 69599232 值与 CPU 逐位一致，127 ID 一致 | 只验证所选层 |
+| [LAB-IQ3-02](records/lab-iq3-02/README.md) | Lab 35B | IQ3_S 解码及与 IQ3_XXS 逐投影混用 | 实验保留 | 新增两层 1536 个矩阵通过 BF16 检查，7＋37 为 28/32，三层 27/32 | 固定题新增 5 号失败 |
+| [0087-IQ3](inference-sets/records/0087-iq3/README.md) | 35B Lab | 第 37 层路由专家 IQ3_XXS | 实验保留 | 两组 32 题各 125 token 及停止一致，严格匹配均为 28/32 | 单层功能核验，不排名 |
+| [LAB-IQ3-01](records/lab-iq3-01/README.md) | 35B Lab | GSQ-RCO IQ3_XXS 文件核对、专家解码 | 实验保留 | d55cf4a，768 矩阵对 BF16 平均余弦 0.979609，816→294 MiB | 仅第 37 层，不改默认 |
 | [0055-06](inference-sets/records/0055-gguf-fresh/README.md) | Qwen3 CPU | 新题 06 | 诊断 | 0.6B 首次单路 176.04 t/s，512/512 一致 | 同进程 |
 | [0055-4](inference-sets/records/0055-gguf-fresh/README.md) | Qwen3 CPU | 新题 4 | 诊断 | 4B + 0.6B 草稿首次单路 19.44 t/s，512/512 一致 | 同进程 |
 | [CACHE-TRIM-0037](records/cache-trim-0037/README.md) | 35B 混合 | 0037 按现有策略精简未加载的文件 | 已采用 | 对照 0065 单路和 8 路各 32 题，1024 个输出 token 全部匹配，移除 7.64 GiB | 当前 policy 专用，变更需重建完整缓存 |
