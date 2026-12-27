@@ -1,0 +1,951 @@
+{
+ "inputs": {
+  "admit.hlsl": "0bc57f0453e263e536546f377e7907602bdd82b64e5063d62946ae0b5c836db4",
+  "assist.hlsl": "75b34e15372a16356e2835e7bf1051c466d89dc70dd2fa95ec24b75fc26965ce",
+  "batch.hpp": "9f042f831b846c7add3a3e5a6f8513431f2bf3c44ab3be33ba8ce29f8873e5ef",
+  "cache-graph.hpp": "df4f2aaa6b2187810318bec1d5bd33de7c82952eefa18ec339c8ce468ede997f",
+  "cold.hpp": "29f0339ecbe068b6367c981d7c1ae0a7e01acece8c0028370f8f4a8332b3e40a",
+  "compact.hpp": "dd180d81b239c909c4d16f7c78a8936b5c9a72a17e3ccc9096854c0c7f238a4e",
+  "delta.hlsl": "74161c5fafcab3a3d709061d650c08bd8ed743af1921088370120b515034a767",
+  "device.hpp": "c930362b53b31620f1bd6475d6102eeccbf1540792f91afade0057ddff68127a",
+  "direct.hpp": "8b3051de79442251242c2cf2a09f77f8b75faf263cf36d2e5476921bf61685b6",
+  "front.hlsl": "9f9b495b1716838c947ff940abe1c2bb2eed80a18e3652b7081dfd9834f5a4cc",
+  "generate.hpp": "ab26d23fa8cf1d4643cb707dc8f3ff753cb599655363f63034aa8a9532abb6a0",
+  "graph.hpp": "f98773d2cf7435716853700fd0bf7d3fff9fa1954850ea2b89a2bfe198da478a",
+  "head.hlsl": "2ac90f52581e6c145709521cbfde49b10e012034aa36e1e0dfcb09a1d55b92a1",
+  "head.hpp": "7a03e4717e68900baa15b56e930421b243afe1e55f134c269614fb09bb79bae6",
+  "joint.hlsl": "faa86c339c2ff77d42648174119120cb4265c287f9fe2af943b114224f239860",
+  "layout.hpp": "f3c3f6f0db6e1273b065398d7916bebcadd7b9ec5251f9ca7e0d9d51f1e4f5f0",
+  "linear.hlsl": "447e0c405a31c76db856f73fb70b62b7cc2e7dd4cd778bfa1622b3a3116d25ba",
+  "live.hlsl": "6db8c0dca88548b200baf9a1193446e119c1bd8bd80cb6e6e50be6f4d0da0b61",
+  "live.hpp": "38c1666afd5c857a3df78815fc67479a1eb75a8393ceb3bc55aaa3629e553dac",
+  "load.hpp": "fe87018d998f3e5119aa57f9c0146a2ecfd7aec0f59666957c4ed78daf1c25b3",
+  "mix.hlsl": "69537f94fa76f451e0aa5c0a544e883585ea03aa711cf1d4d9c2eaf58e1ed956",
+  "moe.hlsl": "84c757cd5d7265436f6a4174aff06cb2c27ca2c5dd84fabcccda913e2519badc",
+  "overlap.hlsl": "12a9cc08906e8ac703f09b716f069b53c3db635dcbb4273fe4b2455b3270604c",
+  "paired.hlsl": "7a90bd53c66288963acbcebd29c2ba431a76a925081551305d0478ddba585c1b",
+  "phase.hpp": "8b72070b300830cd72f90903daf482446a1f5e344dbc4407825d2c451fccde26",
+  "pipeline.hpp": "f2df0bc5f3f1480abad875b735dfa1222af43612615228c3cd9dd40403033224",
+  "projection.hlsl": "998ba979c49a730abdc66b7b6303a7176f514a522314a7bf3b45d846425a9427",
+  "reuse.hpp": "abc438b7d439a0bfa4c38a2146380f6239696e831f3ccce4e1a7fa3520497ab9",
+  "stream.cpp": "0cc997c00eb85c78f31b656b51361c593f9db7a4fb48b5f3d2c0703ac1a559b0",
+  "switch.hlsl": "a12127480f0b24ea25d3d24b75c2c84985023ca38b3fc7e0318d8d5197940000",
+  "timing.hpp": "b1ad7c91ee9b353e1d7e01a3057ba4a914342cc573380dc41b9b185ff3924302",
+  "vocab.hlsl": "3e4e00cf61b5d7701a92ed42e1b06901f7c10870318e2e183e42ae0a17e9fc0c",
+  "wave.hlsl": "119ea96b070625b2db46a10dec334e9739320954ec95545c366983197b37ff19",
+  "worker.hpp": "9d6838a9b244ca04d8709d4941e1ffb44a4ef80b2a19b0f4cb59c86f5d32cdf5"
+ },
+ "kernels": [
+  {
+   "key": "pack",
+   "stage": 0,
+   "registers": [],
+   "dxil": "7d3ebe723fb4a05c4c354b663632432d",
+   "sha256": "0d95888ab818e1aca796974d0c8f5a5ff17957ac5db93a6a625f1672f3728997"
+  },
+  {
+   "key": "router",
+   "stage": 1,
+   "registers": [],
+   "dxil": "c96cce34e66a9e3819de99510848ca0c",
+   "sha256": "34c22ef26d676f57bdf8661107467a90d86f9b7847362032accda26e9118f937"
+  },
+  {
+   "key": "select8",
+   "stage": 2,
+   "registers": [],
+   "dxil": "994ce7e09d619caf853d0346a493a20d",
+   "sha256": "1675e0ed8bd1527d3d13daaf406729a9ce7c2559f4787268f77fc763d6c5b619"
+  },
+  {
+   "key": "gateup",
+   "stage": 3,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "5f329b658f43c5ce410c34be540783dc",
+   "sha256": "c97a5c1a829c5905f569a88cecda39988b6f98b4685f3b6b689a3c129d9becfc"
+  },
+  {
+   "key": "middle",
+   "stage": 4,
+   "registers": [
+    "Z:t1"
+   ],
+   "dxil": "ff9c06a6af9992a453f000aec224af56",
+   "sha256": "229a0ca2f23c07a914cb8966ba33e4b7d8b7c9fc9eb65a5bdfc1dabaf3f1f076"
+  },
+  {
+   "key": "down",
+   "stage": 5,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "251226778ab31a7d59a53fa28670227b",
+   "sha256": "7410aaf84f79d5fa36bcfbc90c395770959e7585a149cd867fc1b1163fac7925"
+  },
+  {
+   "key": "merge",
+   "stage": 6,
+   "registers": [],
+   "dxil": "41380cfff9d19140a4248b312bd7a917",
+   "sha256": "c275132b00318176f7a7686b7cea760dde874a2b57453cbf5e4409a13dbb0242"
+  },
+  {
+   "key": "normalizeStreams",
+   "stage": 7,
+   "registers": [
+    "X:t4"
+   ],
+   "dxil": "84afc258769d3a861383fe1ce22a6df2",
+   "sha256": "38ffc83f4694987a1c373ef8c732ae8e57b986055cb2e07a9d5c10580863fd53"
+  },
+  {
+   "key": "packStreams",
+   "stage": 8,
+   "registers": [],
+   "dxil": "cf47e3004fe096eaa293736930db8c21",
+   "sha256": "0d978faa236f3385f9aff54e5fe618e962a94954bfd0d3909b8f108b658716cc"
+  },
+  {
+   "key": "mixDown",
+   "stage": 9,
+   "registers": [],
+   "dxil": "d177f69014fa16fcf4af0888066e77a2",
+   "sha256": "6921c90d968accb730a7da157e1de8e402b2c9186b20ede52a8040fad44bb9a3"
+  },
+  {
+   "key": "mixUp",
+   "stage": 10,
+   "registers": [],
+   "dxil": "583cdc002da3f21154325f9e995f493b",
+   "sha256": "e1df45b8d7ddab21be7b184bda6844e602ead1a9ff3ab9b978e0fce7e2a65852"
+  },
+  {
+   "key": "packAttention",
+   "stage": 11,
+   "registers": [
+    "X:t4"
+   ],
+   "dxil": "143e5da385d35b9f24b770f208e08250",
+   "sha256": "06957df1aef5a0bfee2a0b0d114377e398e4d5a01dd523c06c45b2004030d349"
+  },
+  {
+   "key": "attentionIn",
+   "stage": 12,
+   "registers": [
+    "X:t4"
+   ],
+   "dxil": "8a07f8224e065ab62c551eeea4f5ac5a",
+   "sha256": "b3ee370349c657e45080c546c4c4307d9cfbe746c3918c0e104918cac663c9b4"
+  },
+  {
+   "key": "attentionOut",
+   "stage": 13,
+   "registers": [],
+   "dxil": "9b9bde97844c051f3af04c7ce9445099",
+   "sha256": "8cd21707f8dfac37b2015ac80a3f158bde4c6a006cd4e36c40e66b7aff06fca3"
+  },
+  {
+   "key": "convQkv",
+   "stage": 14,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "741e60ed58968780fc24dbbdc030c511",
+   "sha256": "9f7e54eb3df6c264bc34061a4e2b5fe1201ef7bd35dad630273b0a9434be9b01"
+  },
+  {
+   "key": "deltaStep",
+   "stage": 15,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "74b8d8dbd3da00d7b3f5e3b9e3f85959",
+   "sha256": "45ca488e92ede94e4d2be877941c66c70ad8d7816480ba26807092a609e944ec"
+  },
+  {
+   "key": "packLinear",
+   "stage": 16,
+   "registers": [],
+   "dxil": "eb3b926a4b07ba1f63e7797e5f0f966f",
+   "sha256": "0a97677deb8fa85e3fa00846979b10d365bc323ac4a2caba39c0d47d4d480443"
+  },
+  {
+   "key": "embedLive",
+   "stage": 17,
+   "registers": [
+    "Z:t1"
+   ],
+   "dxil": "d886337c079854f28af99f4aba441607",
+   "sha256": "bcdd1fc4d70f6b77f7038cb76bc913837e630657a1ba963cbf703fd15aebdae9"
+  },
+  {
+   "key": "plePack",
+   "stage": 18,
+   "registers": [
+    "Z:t1"
+   ],
+   "dxil": "c1a5ca034d4890b8c89f07950cb73b92",
+   "sha256": "0a4fa6278f31eda4d6fc1a889026d4da94c64d13bf39a1a96a7b549ce935e283"
+  },
+  {
+   "key": "pleProject",
+   "stage": 19,
+   "registers": [],
+   "dxil": "afd5cc116ed8687917d9334791b3d6dc",
+   "sha256": "fd613c0c320b373d982d0adf6f69060f4f8d988c2a0347500a618e3dd9b1d873"
+  },
+  {
+   "key": "pleNormalize",
+   "stage": 20,
+   "registers": [
+    "X:t4"
+   ],
+   "dxil": "907a8cdd5d97a32e146b9f1c1a2f8c70",
+   "sha256": "252b287fed74580fe9173992fb371d9af542d11021b8b708719d9ebe432dfd4f"
+  },
+  {
+   "key": "pleGate",
+   "stage": 21,
+   "registers": [],
+   "dxil": "b2b78c78097bb255666b1e07425c5ae7",
+   "sha256": "6638dc2551eec72369788895075c95e1c2f180a9e1d89b34b46fda97bc5ed186"
+  },
+  {
+   "key": "pleValueNorm",
+   "stage": 22,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "3a94028e13761f77e21ed400d51a852d",
+   "sha256": "3aabfe3bd16dd49c5d79a845f2dee0123eb0003a3e393e6f405610eba8b6f954"
+  },
+  {
+   "key": "pleInject",
+   "stage": 23,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "1c6dcdd3a7d60a14f24e3b97bd165ec9",
+   "sha256": "5f27982f8ce300be4879196bb488408426ce7ae686b0d79a9e06e594ff7b747e"
+  },
+  {
+   "key": "fullQK",
+   "stage": 24,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "4d3627aed95da63e2ba981fbfcf9a71d",
+   "sha256": "aa7e7bf7415f6a97000be3cbe818fef00877d5de39661d5cfb7e184999e290ad"
+  },
+  {
+   "key": "fullAttend",
+   "stage": 25,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "6068953d4895d2163e9f65e532d8532c",
+   "sha256": "c86ecf76216b13dfef6ef6a57f267e3a4420a993e12072c247408bd535fd0242"
+  },
+  {
+   "key": "injectLive",
+   "stage": 26,
+   "registers": [],
+   "dxil": "177c9f2a8ca4306c306b845ee80a7ea1",
+   "sha256": "e75b2c4579de78edbb4c4f1c318c261fd714ad9409c913712d32382514fa69d0"
+  },
+  {
+   "key": "mlpNorm",
+   "stage": 27,
+   "registers": [
+    "X:t4"
+   ],
+   "dxil": "18b9d48cdfe1b914c7e588d981682b1b",
+   "sha256": "413135d997a5a39f15c0f81775cf607e702d09da5bde23d8f5d8331f09326384"
+  },
+  {
+   "key": "headLive",
+   "stage": 28,
+   "registers": [],
+   "dxil": "8c322f1b76506f55b3f28dca6308183b",
+   "sha256": "545fab9da014c748425ebbdf41a4a1d015a38aaedc25e74d9d318a6f08ae9552"
+  },
+  {
+   "key": "greedyLive",
+   "stage": 29,
+   "registers": [],
+   "dxil": "6351dd0aa04896b74a774c11ca8e9e87",
+   "sha256": "613967c2d513c0fc081f8f779c82654b8e2bced15fd439711df8470dd33d75f4"
+  },
+  {
+   "key": "fullAttendFast",
+   "stage": 30,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "562a46d8324328046c36d279b467dcb8",
+   "sha256": "b758153785df27945f353c2e95b465718a2e716c36a7f15518d99d3cb41812c8"
+  },
+  {
+   "key": "mixWide",
+   "stage": 31,
+   "registers": [],
+   "dxil": "c0990b80f1c6213eefe58ea0cf3c6e41",
+   "sha256": "b113045de7d70e8d4561b4933717238c5f9f43a4fb6797ac207d6e65851b8e14"
+  },
+  {
+   "key": "routerQ4",
+   "stage": 32,
+   "registers": [],
+   "dxil": "8214385cc1759db0a908d6e89da238ad",
+   "sha256": "8b58e69cdd9f5493fecd115daff6cd05fc815642182c2955495e758ccfbc80f0"
+  },
+  {
+   "key": "attentionOutQ4",
+   "stage": 33,
+   "registers": [],
+   "dxil": "b9fa63f895bd6c4fc5f408b6c6833dac",
+   "sha256": "34ad523f959d44c706a87ec01cc3a630e276225d73f8031af98be1163e0760f3"
+  },
+  {
+   "key": "mixFour",
+   "stage": 34,
+   "registers": [],
+   "dxil": "25762333e48c28ea056e91bfb73f7980",
+   "sha256": "75266e81e217b889c0d203b86a65bf3251bbbe4b91a56d26bb1603ca277db753"
+  },
+  {
+   "key": "inFour",
+   "stage": 35,
+   "registers": [],
+   "dxil": "907c1e5537c340a62a43e19f46cd38d5",
+   "sha256": "832f10218481e7254538b537fd107256f7aba28f5098d419038a072edd95e99d"
+  },
+  {
+   "key": "gateFour",
+   "stage": 36,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "8729a0a06eaa989cbf1781c49897c92f",
+   "sha256": "970fe5cb38a2bda05f244f62bff84722d68e32d6df020277d579a02ad4f9baf8"
+  },
+  {
+   "key": "downFour",
+   "stage": 37,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "a438b4e8927e0b110ee4bc44f907152f",
+   "sha256": "c6e5e4cd927ccce518e16649859133d59df18fc52c71a8bf6fc09ebb2284950e"
+  },
+  {
+   "key": "cachePlan",
+   "stage": 38,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "0252ad83aa0040f1e2a66d212d504f38",
+   "sha256": "16a37046e9de8edc11967d63247f57d36ab2f034067b420c93f9ef2d054cad19"
+  },
+  {
+   "key": "cacheFill",
+   "stage": 39,
+   "registers": [
+    "Z:t1"
+   ],
+   "dxil": "32b6049a0357e06b966340edbc9c2404",
+   "sha256": "1161b37166bbc1bee95d58525ed7a063808f2883250524648bf24b6ee526d42d"
+  },
+  {
+   "key": "cachedGate",
+   "stage": 40,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "35113cb0a97f76c2938758739d08ad0e",
+   "sha256": "e33742af55de150f961f11a6ddc4583ed00919d4b24b0b879756c535dd643a98"
+  },
+  {
+   "key": "cachedDown",
+   "stage": 41,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "dd53777a70f5f7a67497d1d28cd5e6ee",
+   "sha256": "17591eeaded25327a01b90fd2891e7a367d219d24d0fb605671ddcca0555c5ee"
+  },
+  {
+   "key": "mixStreams4",
+   "stage": 42,
+   "registers": [],
+   "dxil": "10c14f7dc088bd6480ea17d84ba14381",
+   "sha256": "05e8f6f3adf14e67412da8b849a931f77965140c76ec771e40653ff9319f9ff6"
+  },
+  {
+   "key": "dualGate",
+   "stage": 43,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "f08d0e4583d6a7449d9162e1390fb565",
+   "sha256": "b4a55890d27ccd54da7cdbdc4f79a92fb862eac06ceb48883867ffe4fe0926a5"
+  },
+  {
+   "key": "dualDown",
+   "stage": 44,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "4c3b6926645ed5ab4ca7d9f7d3052b29",
+   "sha256": "d685487395ca913f425584dd13127c580a13321c05a3a927dcbe189c082bafe1"
+  },
+  {
+   "key": "selectWave",
+   "stage": 45,
+   "registers": [],
+   "dxil": "0552e4781eb70199e801fae20342f778",
+   "sha256": "be958b68432c5520926d3a4cb63ec79b512b96d105579d24fa088d42b2f0f7d8"
+  },
+  {
+   "key": "tileProjection",
+   "stage": 46,
+   "registers": [],
+   "dxil": "ac5562f891eafe0d7ba03f54ef6612ac",
+   "sha256": "4376d4c3c47c2b67bb6a564a08159b8c38ead9017598bca182d69b682bc152a9"
+  },
+  {
+   "key": "tilePack",
+   "stage": 47,
+   "registers": [],
+   "dxil": "06eac020bdf9967a25a1b6fe6eba859f",
+   "sha256": "e549a64dcaf76c5495df16675d4b9d1b5e8c38e483df77799b0b2f38bdd56f2d"
+  },
+  {
+   "key": "tileStreams",
+   "stage": 48,
+   "registers": [
+    "X:t4"
+   ],
+   "dxil": "980b85d8b41cffd9e902fd89898ea96a",
+   "sha256": "8279acd9d37bb0eddcc48d723fb1681738a8b25f5a6454c22903ee64ffff0962"
+  },
+  {
+   "key": "tileMlp",
+   "stage": 49,
+   "registers": [
+    "X:t4"
+   ],
+   "dxil": "4d07a8170c62d974201654a706ebe022",
+   "sha256": "4abb9210b31f8e661a954eded37c9bd3e9b91e60537fdec6d182b946698972c6"
+  },
+  {
+   "key": "packedGate",
+   "stage": 50,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "0cb2d2db1a3c9d83ac4cc1f12e84e344",
+   "sha256": "a6750258707654586179139f5e4a4e1841ef14701804e2d2e64a533b98fd3796"
+  },
+  {
+   "key": "packedDown",
+   "stage": 51,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "151f2fabd41477b4f622590c11c87763",
+   "sha256": "b22dbaac06a1348aafeae753d1dc313ed952b6a33c5ffbcedf9a3e0435d42ed3"
+  },
+  {
+   "key": "fillGate24",
+   "stage": 52,
+   "registers": [],
+   "dxil": "b0575452b7955ed9030ea03d7890a5c6",
+   "sha256": "ff49b98b9e7022c441a53327e6d58ef1ff743bcf096c42ef8d5cc7a6fa3b4ca3"
+  },
+  {
+   "key": "fillDown24",
+   "stage": 53,
+   "registers": [
+    "Z:t1"
+   ],
+   "dxil": "a39d9dbdce22c15684cce71c34c5af45",
+   "sha256": "58ffb1c508a3701c751e005e4254f6d455d6d974eca46af9557a0026c71d491b"
+  },
+  {
+   "key": "cacheRank",
+   "stage": 54,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "cc88ffec3d99ea20b2d129568ac09e20",
+   "sha256": "428bd633e0720e8a968b03ceebdc2d3bafb5b6f950468404f522ef47582d83ee"
+  },
+  {
+   "key": "projInDual",
+   "stage": 55,
+   "registers": [],
+   "dxil": "e6179ca6ff55d076f9d3e9d2b1b14498",
+   "sha256": "63d67111173052b3d414eaacdaf00ad35f6216cd6e8fbc2b8a960a36b870ffc7"
+  },
+  {
+   "key": "projOutDual",
+   "stage": 56,
+   "registers": [],
+   "dxil": "402d5c127e3deba11a3f1de482647128",
+   "sha256": "b44c71e1bf4ce4b49740f16474f2fd4e5d0fa1bbd2359dbbd1748a7db388d4e2"
+  },
+  {
+   "key": "routerPair",
+   "stage": 57,
+   "registers": [],
+   "dxil": "689e15d7b153e1055965feac3fbdc953",
+   "sha256": "38510a4806a7950a30d6f3558b46356cd745f1ac7c6e1d80d05e07f283b0837a"
+  },
+  {
+   "key": "batchNorm",
+   "stage": 58,
+   "registers": [
+    "X:t4"
+   ],
+   "dxil": "49db4893d932248942f5fa1db0a2459f",
+   "sha256": "d2306e769aed14255d561c3ab40633b125dea96da01cda47588f13ee36c9e60c"
+  },
+  {
+   "key": "batchPack",
+   "stage": 59,
+   "registers": [],
+   "dxil": "7acb894a9a5e5ed558416504bb4dba6b",
+   "sha256": "c8ec4a691872323e4a1c4342ee5d923ce9976456fdd2f15afcb54369ae2e538f"
+  },
+  {
+   "key": "batchMix",
+   "stage": 60,
+   "registers": [],
+   "dxil": "59146c3fb6e33a246a1716e2902ecf0f",
+   "sha256": "5ec22db8be88b55d4f60325827db42d3948b54358254bc6df8ffd7cee1bf726d"
+  },
+  {
+   "key": "batchUp",
+   "stage": 61,
+   "registers": [],
+   "dxil": "f3951f70c3b9acfe5074b493b7f377e9",
+   "sha256": "f9fa5b748e11ee8b4344c273d793bd0ca95ee9a640fe0cb4e3001826ec6102a0"
+  },
+  {
+   "key": "batchProjection",
+   "stage": 62,
+   "registers": [
+    "X:t4"
+   ],
+   "dxil": "e64c281fa50e3d93ee74c35aa9dec7bc",
+   "sha256": "58a6c44e3337849e6a51f48dcf4768528c93a3d1bae634980bdfc093a9e2c773"
+  },
+  {
+   "key": "batchHead",
+   "stage": 63,
+   "registers": [],
+   "dxil": "96beb1c9183b4ca305ec0ae93bbeefe2",
+   "sha256": "bc2bdd2ea098dc95b794aebc37332a4a5161d1cff16e9bc535b79e2a846b383d"
+  },
+  {
+   "key": "batchArgmax",
+   "stage": 64,
+   "registers": [],
+   "dxil": "0b94290e030b7ba9ad29d98bdbdb5677",
+   "sha256": "f321164ac0c1574ab11dd185760705745e77c722f949c3a30c264807a9d575ac"
+  },
+  {
+   "key": "warmGate",
+   "stage": 65,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "f5c16bee73931a84b78d9622c9b3973d",
+   "sha256": "ace2b31a1498554df3279d157ff07bb162657c4a9a489ea6bb16dc40f0b6f3cd"
+  },
+  {
+   "key": "coldGate",
+   "stage": 66,
+   "registers": [
+    "Z:t1"
+   ],
+   "dxil": "9b8ffc3a7cd43f095db3248053a5dc15",
+   "sha256": "9ca5d82d5bd8d310cdc5a6373c8e04cb8c54193c307aab4d17a71577928bdf07"
+  },
+  {
+   "key": "overlap24",
+   "stage": 67,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "8d62ef08e7a6ada0a683ef71e2e424a6",
+   "sha256": "2cb4698265b89b8f822a4d2c5141241da4551beb2c8cfad9ad382cec060d66fb"
+  },
+  {
+   "key": "overlap8",
+   "stage": 68,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "4bfca4743e059cc62672236b75cf4d08",
+   "sha256": "3073015f649c030cdc7007f0eae2b24fd9674a53e1a66cfaca33c46513e8f800"
+  },
+  {
+   "key": "wordHeadOnly",
+   "stage": 69,
+   "registers": [],
+   "dxil": "6ab906467df6aa22c5d10bc743b4f32b",
+   "sha256": "c101089a2a175e77648db6ab441620549150951019571225859a5f80fd9ca4ba"
+  },
+  {
+   "key": "normalTopOnly",
+   "stage": 70,
+   "registers": [],
+   "dxil": "344d8f6193e9aca3205d5c0fb7f2d906",
+   "sha256": "8f1eea2b7d35937c5f53ec88b2761c23da188fa111fb1337bc97c394dda42092"
+  },
+  {
+   "key": "wordTopOnly",
+   "stage": 71,
+   "registers": [],
+   "dxil": "8501bc12d8744d1131170bf17d3a88e6",
+   "sha256": "f551739db3454515281bcdf46b7c7835847b71f55617da7adbf46f0b74ef47cf"
+  },
+  {
+   "key": "final32",
+   "stage": 72,
+   "registers": [],
+   "dxil": "db4b6777631598eff8c02edd9e02f9f7",
+   "sha256": "fb72cfdd70dd433cbdffe358e89fa9c49bda4c3f36e5abff025c017592e6730a"
+  },
+  {
+   "key": "final16",
+   "stage": 73,
+   "registers": [],
+   "dxil": "0e723ea10ff7a5e3258018d0ac225621",
+   "sha256": "501aca0a2d0c5f9041cec5d185dfb598467509d2c49c5917d44b1a07ffaf125f"
+  },
+  {
+   "key": "batchWordHead",
+   "stage": 74,
+   "registers": [],
+   "dxil": "e87c8b04e0dde33fb1fda926c17f85d4",
+   "sha256": "abae8ec7a52f2375a4e24d25edd25837aba0c476533f4f34215444773e1f71a4"
+  },
+  {
+   "key": "batchNormalTop",
+   "stage": 75,
+   "registers": [],
+   "dxil": "f646026fde08c6d482df228d53609079",
+   "sha256": "fe137a7afbe5282c1159dd55ec5445d6fa3d083f9c9f351a97c3ef1e43eda0ba"
+  },
+  {
+   "key": "batchWordTop",
+   "stage": 76,
+   "registers": [],
+   "dxil": "02ed681a1db014bb47cad3a7326d2cd9",
+   "sha256": "f46b78313d8ab62be3535f93f41b03af3c6ea92852a5dc7c7ea072e37e8ef42b"
+  },
+  {
+   "key": "batchFinal32",
+   "stage": 77,
+   "registers": [],
+   "dxil": "0153eddd5cc1a6b77d7a9f362dd08307",
+   "sha256": "e23c08a7d3a04d24f373f7592c28b8031d5774a99161da5ef4081cba21333292"
+  },
+  {
+   "key": "batchFinal16",
+   "stage": 78,
+   "registers": [],
+   "dxil": "5be00348905beaf7fdca16b8bac89122",
+   "sha256": "49c4695e476ebfedd7e9da23fdd5316ea43b24cbf8f2fa32d3f899c99bc4f1be"
+  },
+  {
+   "key": "lanepack",
+   "stage": 79,
+   "registers": [],
+   "dxil": "37cf0f0e97beef1818867421c991f9a5",
+   "sha256": "2d119964930e451ba0acbb5cb6d86c7e7d1d7c4052a487e0ba85b4de1f7926e0"
+  },
+  {
+   "key": "lanemiddle",
+   "stage": 80,
+   "registers": [
+    "Z:t1"
+   ],
+   "dxil": "70b412d4cad1b6072a5c55916456b6f2",
+   "sha256": "dd0cbed17d1ccbac3781ad89518854b3f3f911a46e3ee91d9e68ca602a5d2b99"
+  },
+  {
+   "key": "lanepackStreams",
+   "stage": 81,
+   "registers": [],
+   "dxil": "5f7978b63a4cb9d04287e4f453d7630f",
+   "sha256": "039793180af8f34ed5447160f46e2dba1475184996f06147bb14f4e9f6eec090"
+  },
+  {
+   "key": "lanepackAttention",
+   "stage": 82,
+   "registers": [
+    "X:t4"
+   ],
+   "dxil": "cc9217ef030fd5195b66680aa0a8a541",
+   "sha256": "555f6afa3b368c400d914ee1e7e3e7b77c27ae6f450724fdd334e25d43366f1a"
+  },
+  {
+   "key": "lanepackLinear",
+   "stage": 83,
+   "registers": [],
+   "dxil": "2d8ae38aabc5e32b6e1685b53b6b40ad",
+   "sha256": "2af56574904f8b511d8dc7efd6164a5bae516e81792b5db93b9500c87c1f9e34"
+  },
+  {
+   "key": "laneplePack",
+   "stage": 84,
+   "registers": [
+    "Z:t1"
+   ],
+   "dxil": "3c45b9ae40109400c612280da3444736",
+   "sha256": "7582da5c0ba2296e2cd06a5378bcf30055227c411ff256fafe9575686257154c"
+  },
+  {
+   "key": "lanetilePack",
+   "stage": 85,
+   "registers": [],
+   "dxil": "5c92099a28cec7aeb91b3bfcd50a1b80",
+   "sha256": "94eb726750f22afeb91364bb8e435f7669082491249323c48458f2c255466864"
+  },
+  {
+   "key": "dedicatedGate",
+   "stage": 86,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "74047d6bd3029d8c932f8872b9def312",
+   "sha256": "3738e4d80d84fede29e493feb3d9fb950172ec643745a3a0d4aaee5f18a311c7"
+  },
+  {
+   "key": "dedicatedDown",
+   "stage": 87,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "a24b341ef7adb5fbbcac968e279ad841",
+   "sha256": "f4084cfb296007f9061a145a3142a3380de6cefe30fb0c857c7dd2ecf3962739"
+  },
+  {
+   "key": "compactGate",
+   "stage": 88,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "1a28519258bdaca64057bfed3641501d",
+   "sha256": "e2609d087857b0e2a827a14f04874d182f662ce0536398b6af49f15fceda7633"
+  },
+  {
+   "key": "compactDown",
+   "stage": 89,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "add2957af05afbb7feec81248ebb1e9f",
+   "sha256": "3f3eeb8433b8f590587909cf7764a76999084768ab8a8365e7cacbe34912791f"
+  },
+  {
+   "key": "joinedGate",
+   "stage": 90,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "3b28433c3b33281195cfcbe903be1b1a",
+   "sha256": "ebd7d07b04d50cca00ae5d763198fcad82969d678d5d4765ef751878d338298c"
+  },
+  {
+   "key": "joinedDown",
+   "stage": 91,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "31ce634d94d17aa89a89582569eb2d14",
+   "sha256": "5cdf540c9bda8cb1b33142c81aa711bb4b930f5c520b59fc964128ef40659d69"
+  },
+  {
+   "key": "convPlus",
+   "stage": 92,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "993c883533913fa573b48207b7ddbd6b",
+   "sha256": "4c0bca603f5a79aa9f35ed6d832ac050bda7f05c694a50ff8ec3f038d9f72a74"
+  },
+  {
+   "key": "deltaReady",
+   "stage": 93,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "4ceb23d0d43addd01e1de47574ffbdec",
+   "sha256": "96cc73d344c6bb60ac5a3bfc969d04ea422cfbbf86c6f465458239056207f4d2"
+  },
+  {
+   "key": "deltaEight",
+   "stage": 94,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "d3624be488b2e3adb2ee79fcd2b61253",
+   "sha256": "5da0d91eaa2688eeb5c07d89793120406dd577b127c0833d8270f66afe4b9f1a"
+  },
+  {
+   "key": "deltaPlus",
+   "stage": 95,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "97c5b8f8348c456eeaef1b65587730f4",
+   "sha256": "1b2beab8f1f5fcd50c694b1aa9c2185a925cbbd279cd024fd25bb47d841986b8"
+  },
+  {
+   "key": "quickWarm",
+   "stage": 96,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "0ce9a02a142ce690710468a0745b119f",
+   "sha256": "61fe1427edaa9e152227812a912bb8c02f5580147412ec41004fb13b64c16e47"
+  },
+  {
+   "key": "quickCold",
+   "stage": 97,
+   "registers": [
+    "Z:t1"
+   ],
+   "dxil": "8d2f0bbc611f227240490062ae9e6601",
+   "sha256": "3b0489f560a36d3d695cefd184cd9d8c12e65e99bd505c7faf0027594ef4b933"
+  },
+  {
+   "key": "quickTogether",
+   "stage": 98,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "69848d41b1e664112fdf391631270559",
+   "sha256": "e5741358524a8dd99e56d72f4a9de0ae1cec976b8eb81e05c54cdc17c48b6938"
+  },
+  {
+   "key": "localUp",
+   "stage": 99,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "889c0627b49d6edac9475ebb202b848c",
+   "sha256": "d8d65066b86d56577af8fdf7589609d34debc084955105c3c6c098f05afd49af"
+  },
+  {
+   "key": "localMiddle",
+   "stage": 100,
+   "registers": [
+    "Z:t1"
+   ],
+   "dxil": "c6c1881691ef7b223e6e4233d972cfac",
+   "sha256": "19f507ff5c6eb5cfd0725548fa946be7fe48293ccd57b6daaa918791ddd4090d"
+  },
+  {
+   "key": "localDown",
+   "stage": 101,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "8136d3e7535d12bb975dedd66ffed438",
+   "sha256": "8b6c0d7376c82ec238289eb69bcc016caed69abf475ee827f869f9e8d0f4ca68"
+  },
+  {
+   "key": "localMerge",
+   "stage": 102,
+   "registers": [
+    "Z:t1"
+   ],
+   "dxil": "55ebb644bd1768804f03f4a97269e74d",
+   "sha256": "ef64bd1c2f284baac7e769cc303ea67874943b5acf4ae189ce85c2608b58eb52"
+  },
+  {
+   "key": "cacheAdmit",
+   "stage": 103,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "31bf869f5adef26d0ab8b388e59061b8",
+   "sha256": "4c99cefa4d6849b98b3ddc840dda86def717ae4a5fb3db93b20e2de5f446d338"
+  },
+  {
+   "key": "nextLocal",
+   "stage": 104,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "dc5e89c83e59cea0d7647b2a013ec019",
+   "sha256": "b6eee16049eedde4293a9b063f8be8e6ce9c5d10f6a04eb7cf77d578d66a8207"
+  },
+  {
+   "key": "finalLocal",
+   "stage": 105,
+   "registers": [
+    "Z:t1",
+    "X:t4"
+   ],
+   "dxil": "7e59ca78a4b5cfaf6c8fc0ec5ed8256d",
+   "sha256": "9b9080f346c0a45446c20c3947fda5b649ecf2704ba9011a39deffba2f1657d9"
+  },
+  {
+   "key": "middleLocal",
+   "stage": 106,
+   "registers": [
+    "Z:t1"
+   ],
+   "dxil": "f676ac46c407cd05dd9948038f18e462",
+   "sha256": "e6ff7e50c1e78e757680956eba230f2d4ac416e1f2efcb063a784ce0fcd55981"
+  }
+ ],
+ "program": "381f4d228a269c5aa0d103c51339d786b1d087dacc6dc281de10ef24bb050880"
+}
