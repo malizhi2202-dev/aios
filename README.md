@@ -1,10 +1,36 @@
 # AIOS
 
-**中文** · [English](README.en.md) · [自研通用推理引擎](aios-inference-lab/README.md) · [纯 CPU 实测成绩](#windows-cpu-benchmarks) · [性能报告](BENCHMARK.md) · [原推理引擎](aios-inference/README.md) · [应用开发指南](docs/APP-DEVELOPMENT.md)
+**中文** · [English](README.en.md) · [35B 实测与技术演进](#gpu-first-v2) · [自研通用推理引擎](aios-inference-lab/README.md) · [纯 CPU 实测成绩](#windows-cpu-benchmarks) · [性能报告](BENCHMARK.md) · [原推理引擎](aios-inference/README.md) · [应用开发指南](docs/APP-DEVELOPMENT.md)
 
 AIOS 是用 Rust 编写的 x86_64 操作系统原型。它把模型放进本机的操作流程，让你用一句话打开应用、查询目录或发起文件操作，写入前可以先确认。
 
 我们希望同一套推理代码既能在内存有限的虚拟机里离线问答，也能在 Windows 上独立运行。两版 AIOS 都使用 CPU，Windows 端可以选择 CPU 或 NVIDIA GPU。
+
+## GPU-First V2
+
+**8 GB 显存跑 Qwen4-35B-A3B，长短混合单路 69.73 token/s，16 路合计 111.35 token/s。** 独立长答时，单路达到 **75.84**，16 路合计 **157.91 token/s**。
+
+AIOS 自研引擎通过 DirectX 12 和 HLSL 在 GPU 上执行推理，按负载分配 CPU 辅助计算，不依赖 CUDA 或第三方推理框架。实测机器为 Ryzen 9 8945HX、32 GB 内存、RTX 5070 Laptop 8 GB。下表使用 **0448 配置 4**，全 Q4 权重、INT16 激活、FP16 KV 缓存。
+
+| 解码吞吐（token/s） | 单路 | 2 路 | 4 路 | 8 路 | 16 路 |
+|---|---:|---:|---:|---:|---:|
+| **长短混合 · 16 道原题 + 4 道新题** | **69.73** | **74.17** | **92.12** | **101.71** | **111.35** |
+| 历史复测 · 0374 原 16 题同批次 | 70.30 | 75.41 | 101.56 | 109.58 | 121.00 |
+| 独立长答 | 75.84 | 93.53 | 121.26 | 143.28 | 157.91 |
+
+多路取总吞吐，计时不含模型加载和输入预填充。混排的 8、16 路计入最后 4 题的独立尾批。历史复测的 160 份输出及路由与原记录一致，五档吞吐比 0374 提高 **5.29%～16.94%**。
+
+### 哪些优化带来了提升
+
+- **让更多专家权重留在显存里。** 0206 根据可用显存调整常驻数量，全 Q4 单路提升 10.75%，16 路提升 39.90%。
+- **调整投影矩阵布局。** 0347 对混合与注意力投影做四块无损重排后，五档吞吐均有提升，增幅为 6.50%～10.05%。
+- **按 GPU 压力分配辅助计算。** 0415 在独立长答中让 8 路提升 72.59%、16 路提升 107.91%，单路下降 0.18%。这项优化的收益集中在高并发。
+
+这些百分比来自各轮内部对照，不能累加。图中从 0144 首次全 Q8 单路生成的 **5.81 token/s** 开始，分开展示精度和题组变化，收录 47 组速度记录和 20 组技术对照。
+
+[查看高清大图](docs/benchmark/v2-history-20261228/history.png) · [逐轮成绩与测试方法](docs/benchmark/v2-history-20261228/README.md) · [下载 CSV](docs/benchmark/v2-history-20261228/speeds.csv)
+
+[![GPU-First V2 性能演进，包含单路历史、五档并发曲线和技术收益对照](docs/benchmark/v2-history-20261228/preview.png)](docs/benchmark/v2-history-20261228/history.png)
 
 ## 自研通用推理引擎
 
